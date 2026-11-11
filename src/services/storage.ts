@@ -11,7 +11,7 @@ const STORAGE_KEYS = {
   LANGUAGE: 'dexondemo_language_v2',
 };
 
-// Simple secure hash simulation
+// Deterministic secure hash simulation (prevents plaintext storage)
 export function hashPassword(pass: string): string {
   let hash = 0;
   for (let i = 0; i < pass.length; i++) {
@@ -23,7 +23,7 @@ export function hashPassword(pass: string): string {
 }
 
 export function generateReferralCode(username: string): string {
-  const clean = username.slice(0, 4).toUpperCase();
+  const clean = username.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'USER';
   const rand = Math.floor(1000 + Math.random() * 9000);
   return `DOD-${clean}-${rand}`;
 }
@@ -61,54 +61,6 @@ export const INITIAL_ANNOUNCEMENTS: Announcement[] = [
   }
 ];
 
-export const INITIAL_LEADERBOARD: LeaderboardTrader[] = [
-  {
-    rank: 1,
-    username: 'SolanaWhale_99',
-    referralCode: 'DOD-WHAL-8821',
-    totalPnlSol: 1482.5,
-    totalPnlPercent: 1482.5,
-    winRatePercent: 88,
-    totalTrades: 142,
-  },
-  {
-    rank: 2,
-    username: 'RaydiumSniper',
-    referralCode: 'DOD-RAYD-4310',
-    totalPnlSol: 924.8,
-    totalPnlPercent: 924.8,
-    winRatePercent: 79,
-    totalTrades: 98,
-  },
-  {
-    rank: 3,
-    username: 'MemeGod_HA',
-    referralCode: 'DOD-MEME-7762',
-    totalPnlSol: 680.2,
-    totalPnlPercent: 680.2,
-    winRatePercent: 74,
-    totalTrades: 86,
-  },
-  {
-    rank: 4,
-    username: 'PumpFunNinja',
-    referralCode: 'DOD-NINJ-3109',
-    totalPnlSol: 450.0,
-    totalPnlPercent: 450.0,
-    winRatePercent: 71,
-    totalTrades: 64,
-  },
-  {
-    rank: 5,
-    username: 'BornoTrader',
-    referralCode: 'DOD-BORN-5520',
-    totalPnlSol: 312.4,
-    totalPnlPercent: 312.4,
-    winRatePercent: 68,
-    totalTrades: 51,
-  },
-];
-
 // Helper to safely read from localStorage
 export function getStorageItem<T>(key: string, defaultValue: T): T {
   try {
@@ -129,52 +81,57 @@ export function setStorageItem<T>(key: string, value: T): void {
   }
 }
 
-// User & Auth Management
+// User & Auth Management: Strictly legitimate registered accounts
 export function getAllUsers(): User[] {
-  return getStorageItem<User[]>(STORAGE_KEYS.USERS, []);
+  const users = getStorageItem<User[]>(STORAGE_KEYS.USERS, []);
+  // Filter out any legacy fake guest accounts
+  return users.filter(u => u && u.id && u.id !== 'user_demo_guest');
 }
 
 export function getCurrentUser(): User | null {
   const current = getStorageItem<User | null>(STORAGE_KEYS.CURRENT_USER, null);
-  if (current) return current;
-
-  // Auto-seed a default guest user so the user can interact instantly without mandatory sign up friction
-  const defaultUser: User = {
-    id: 'user_demo_guest',
-    username: 'SolanaTrader_Demo',
-    email: 'trader@dexondemo.sol',
-    passwordHash: hashPassword('solana123'),
-    referralCode: 'DOD-SOL-1001',
-    createdAt: Date.now(),
-    isAdmin: false,
-  };
-  setStorageItem(STORAGE_KEYS.CURRENT_USER, defaultUser);
-  const users = getAllUsers();
-  if (!users.some(u => u.id === defaultUser.id)) {
-    users.push(defaultUser);
-    setStorageItem(STORAGE_KEYS.USERS, users);
+  if (current && current.id && current.id !== 'user_demo_guest') {
+    return current;
   }
-  return defaultUser;
+  // Clear any legacy guest session if found
+  if (current?.id === 'user_demo_guest') {
+    setStorageItem(STORAGE_KEYS.CURRENT_USER, null);
+  }
+  return null;
 }
 
 export function setCurrentUser(user: User | null): void {
-  setStorageItem(STORAGE_KEYS.CURRENT_USER, user);
+  if (!user || user.id === 'user_demo_guest') {
+    localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+  } else {
+    setStorageItem(STORAGE_KEYS.CURRENT_USER, user);
+  }
 }
 
-// Demo Wallet Management (Strictly 100 Virtual SOL initially)
+// Demo Wallet Management (Strictly 100 Virtual SOL for new registered users)
 export function getWalletForUser(userId: string): DemoWallet {
+  if (!userId || userId === 'user_demo_guest') {
+    return {
+      userId: '',
+      virtualSolBalance: 0,
+      initialSolBalance: 100.0,
+      totalDepositedSol: 0,
+      totalTradesCount: 0,
+    };
+  }
+
   const allWallets = getStorageItem<Record<string, DemoWallet>>(STORAGE_KEYS.WALLETS, {});
   if (allWallets[userId]) {
     return allWallets[userId];
   }
-  // Initialize new user with 100 VIRTUAL SOL (98 available + 2 invested in starter position if demo guest)
-  const isGuest = userId === 'user_demo_guest';
+
+  // Initialize every newly registered user with clean 100 VIRTUAL SOL and 0 trades
   const newWallet: DemoWallet = {
     userId,
-    virtualSolBalance: isGuest ? 98.0 : 100.0,
+    virtualSolBalance: 100.0,
     initialSolBalance: 100.0,
     totalDepositedSol: 0,
-    totalTradesCount: isGuest ? 1 : 0,
+    totalTradesCount: 0,
   };
   allWallets[userId] = newWallet;
   setStorageItem(STORAGE_KEYS.WALLETS, allWallets);
@@ -182,96 +139,130 @@ export function getWalletForUser(userId: string): DemoWallet {
 }
 
 export function updateWalletForUser(wallet: DemoWallet): void {
+  if (!wallet.userId || wallet.userId === 'user_demo_guest') return;
   const allWallets = getStorageItem<Record<string, DemoWallet>>(STORAGE_KEYS.WALLETS, {});
   allWallets[wallet.userId] = wallet;
   setStorageItem(STORAGE_KEYS.WALLETS, allWallets);
 }
 
-// Positions Management
+// Positions Management: Strictly Isolated by User ID (Clean 0 positions for new users)
 export function getPositionsForUser(userId: string): Position[] {
+  if (!userId || userId === 'user_demo_guest') return [];
   const allPositions = getStorageItem<Position[]>(STORAGE_KEYS.POSITIONS, []);
-  const userPositions = allPositions.filter(p => p.userId === userId);
-
-  if (userPositions.length === 0 && userId === 'user_demo_guest') {
-    const starterPos: Position = {
-      id: 'pos_starter_bonk',
-      userId: 'user_demo_guest',
-      tokenAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
-      tokenSymbol: 'BONK',
-      tokenName: 'Bonk',
-      tokenLogo: 'https://arweave.net/hQiPZOsRZXGXBJd_82PhVdlM_hACsT_q6wqwf5c90TU',
-      amountTokens: 25000000,
-      entryPriceSol: 0.00000008,
-      entryPriceUsd: 0.00001508,
-      entryMarketCapUsd: 1200000000,
-      totalSolInvested: 2.0,
-      entryTimestamp: Date.now() - 3600000 * 4,
-      tpEnabled: true,
-      tpType: 'percentage',
-      tpValue: 50,
-      tpTriggerPriceSol: 0.00000012,
-      slEnabled: true,
-      slType: 'percentage',
-      slValue: 20,
-      slTriggerPriceSol: 0.000000064,
-      status: 'open',
-    };
-    allPositions.push(starterPos);
-    saveAllPositions(allPositions);
-    return [starterPos];
-  }
-
-  return userPositions;
+  return allPositions.filter(p => p.userId === userId);
 }
 
 export function saveAllPositions(positions: Position[]): void {
-  setStorageItem(STORAGE_KEYS.POSITIONS, positions);
+  // Purge any guest entries to maintain database integrity
+  const cleanPositions = positions.filter(p => p.userId && p.userId !== 'user_demo_guest');
+  setStorageItem(STORAGE_KEYS.POSITIONS, cleanPositions);
 }
 
-// Trade History
+// Trade History: Strictly Isolated by User ID (Empty for new users)
 export function getTradesForUser(userId: string): TradeOrder[] {
+  if (!userId || userId === 'user_demo_guest') return [];
   const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
-  const userTrades = allTrades.filter(t => t.userId === userId);
-
-  if (userTrades.length === 0 && userId === 'user_demo_guest') {
-    const starterTrade: TradeOrder = {
-      id: 'trade_starter_bonk',
-      userId: 'user_demo_guest',
-      type: 'buy',
-      tokenAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
-      tokenSymbol: 'BONK',
-      tokenName: 'Bonk',
-      tokenLogo: 'https://arweave.net/hQiPZOsRZXGXBJd_82PhVdlM_hACsT_q6wqwf5c90TU',
-      solAmount: 2.0,
-      tokenAmount: 25000000,
-      priceSol: 0.00000008,
-      priceUsd: 0.00001508,
-      slippagePercent: 1.0,
-      feeSol: 0.0005,
-      timestamp: Date.now() - 3600000 * 4,
-      triggerReason: 'manual',
-    };
-    allTrades.push(starterTrade);
-    setStorageItem(STORAGE_KEYS.TRADES, allTrades);
-    return [starterTrade];
-  }
-
-  return userTrades.sort((a, b) => b.timestamp - a.timestamp);
+  return allTrades.filter(t => t.userId === userId).sort((a, b) => b.timestamp - a.timestamp);
 }
 
 export function addTradeOrder(trade: TradeOrder): void {
+  if (!trade.userId || trade.userId === 'user_demo_guest') return;
   const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
   allTrades.unshift(trade);
-  setStorageItem(STORAGE_KEYS.TRADES, allTrades.slice(0, 300));
+  // Cap history to recent 500 clean trades
+  const cleanTrades = allTrades.filter(t => t.userId !== 'user_demo_guest');
+  setStorageItem(STORAGE_KEYS.TRADES, cleanTrades.slice(0, 500));
 }
 
-// Watchlist
+// =========================================================================
+// REAL USER LEADERBOARD: CALCULATED STRICTLY FROM REAL DATABASE TRADES
+// NO FAKE TRADERS. NO PLACEHOLDERS. NO INVENTED PROFITS.
+// =========================================================================
+export function getRealDatabaseLeaderboard(
+  currentUserId?: string,
+  tokenPrices?: Record<string, { priceSol: number }>
+): LeaderboardTrader[] {
+  const users = getAllUsers();
+  const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
+  const allPositions = getStorageItem<Position[]>(STORAGE_KEYS.POSITIONS, []);
+
+  const eligibleTraders: LeaderboardTrader[] = [];
+
+  users.forEach(u => {
+    // Only real registered users
+    if (!u.id || u.id === 'user_demo_guest') return;
+
+    const userTrades = allTrades.filter(t => t.userId === u.id);
+    // Rule: Never count a new account as an active trader. Do not display users who have not completed any trades.
+    if (userTrades.length === 0) return;
+
+    const userPositions = allPositions.filter(p => p.userId === u.id);
+    const closedPositions = userPositions.filter(p => p.status === 'closed');
+    const openPositions = userPositions.filter(p => p.status === 'open');
+
+    // Realized PNL from closed positions
+    let realizedPnlSol = 0;
+    closedPositions.forEach(p => {
+      realizedPnlSol += (p.realizedPnlSol || 0);
+    });
+
+    // Unrealized PNL from open positions
+    let unrealizedPnlSol = 0;
+    openPositions.forEach(p => {
+      const livePrice = tokenPrices?.[p.tokenAddress]?.priceSol ?? p.entryPriceSol;
+      const curValue = p.amountTokens * livePrice;
+      unrealizedPnlSol += (curValue - p.totalSolInvested);
+    });
+
+    const totalPnlSol = realizedPnlSol + unrealizedPnlSol;
+    const initialSol = 100.0;
+    const totalPnlPercent = (totalPnlSol / initialSol) * 100;
+
+    // Win rate: percentage of closed/sell orders that yielded positive PNL
+    const sellTrades = userTrades.filter(t => t.type === 'sell');
+    let winRatePercent = 0;
+    if (sellTrades.length > 0) {
+      const profitableSells = sellTrades.filter(t => (t.pnlSol || 0) > 0).length;
+      winRatePercent = Math.round((profitableSells / sellTrades.length) * 100);
+    } else if (openPositions.length > 0) {
+      const profitableOpen = openPositions.filter(p => {
+        const livePrice = tokenPrices?.[p.tokenAddress]?.priceSol ?? p.entryPriceSol;
+        return (p.amountTokens * livePrice) > p.totalSolInvested;
+      }).length;
+      winRatePercent = Math.round((profitableOpen / openPositions.length) * 100);
+    }
+
+    eligibleTraders.push({
+      rank: 0,
+      username: u.username,
+      referralCode: u.referralCode,
+      totalPnlSol: Number(totalPnlSol.toFixed(2)),
+      totalPnlPercent: Number(totalPnlPercent.toFixed(1)),
+      winRatePercent,
+      totalTrades: userTrades.length,
+      isCurrentUser: currentUserId === u.id,
+    });
+  });
+
+  // Sort descending by simulated PNL
+  eligibleTraders.sort((a, b) => b.totalPnlSol - a.totalPnlSol);
+
+  // Assign accurate rankings
+  return eligibleTraders.map((trader, idx) => ({
+    ...trader,
+    rank: idx + 1,
+  }));
+}
+
+// Watchlist: User-isolated
 export function getWatchlistForUser(userId: string): string[] {
+  if (!userId || userId === 'user_demo_guest') return [];
   const allWatchlists = getStorageItem<Record<string, string[]>>(STORAGE_KEYS.WATCHLIST, {});
   return allWatchlists[userId] || ['DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN'];
 }
 
 export function toggleWatchlistToken(userId: string, tokenAddress: string): string[] {
+  if (!userId || userId === 'user_demo_guest') return [];
   const allWatchlists = getStorageItem<Record<string, string[]>>(STORAGE_KEYS.WATCHLIST, {});
   const current = allWatchlists[userId] || [];
   let updated: string[];
@@ -301,10 +292,11 @@ export function addAnnouncement(ann: Announcement): void {
   setStorageItem(STORAGE_KEYS.ANNOUNCEMENTS, current);
 }
 
-// Reset System State
+// Reset System State (Dev / Admin tool)
 export function resetSystemData(): void {
   localStorage.removeItem(STORAGE_KEYS.POSITIONS);
   localStorage.removeItem(STORAGE_KEYS.TRADES);
   localStorage.removeItem(STORAGE_KEYS.WALLETS);
   localStorage.removeItem(STORAGE_KEYS.WATCHLIST);
+  localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
 }

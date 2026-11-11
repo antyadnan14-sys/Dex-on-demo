@@ -15,6 +15,7 @@ import { AdminModal } from './components/AdminModal';
 import { ShareablePnlModal } from './components/ShareablePnlModal';
 import { EditTpSlModal } from './components/EditTpSlModal';
 
+import { AuthView } from './views/AuthView';
 import { DashboardView } from './views/DashboardView';
 import { TradeView } from './views/TradeView';
 import { PortfolioView } from './views/PortfolioView';
@@ -24,12 +25,23 @@ import { LeaderboardView } from './views/LeaderboardView';
 
 const MainLayout: React.FC = () => {
   const {
+    user,
     activeTab,
     pnlModalPosition,
     setPnlModalPosition,
     editTpSlPosition,
     setEditTpSlPosition,
   } = useApp();
+
+  // If unauthenticated: protect all views and route directly to AuthView
+  if (!user) {
+    return (
+      <>
+        <AuthView />
+        <ToastContainer />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col font-sans selection:bg-cyan-500/20 selection:text-cyan-300">

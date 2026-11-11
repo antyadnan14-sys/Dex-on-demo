@@ -30,7 +30,7 @@ import {
   addAnnouncement as persistAnnouncement,
   hashPassword,
   generateReferralCode,
-  INITIAL_LEADERBOARD,
+  getRealDatabaseLeaderboard,
   resetSystemData
 } from '../services/storage';
 import { POPULAR_SOLANA_TOKENS, SOL_USD_PRICE, fetchTokenByAddress, fetchLiveSolPrice } from '../services/tokens';
@@ -680,31 +680,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addToast('success', 'Announcement Published', titleEn);
   };
 
-  // Leaderboard including current user
+  // Real Database Leaderboard: strictly calculated from actual verified database trades
+  // NO fake traders, NO placeholder records, NO invented profits.
   const leaderboard = useMemo(() => {
-    const base = [...INITIAL_LEADERBOARD];
-    if (user) {
-      const userRankEntry: LeaderboardTrader = {
-        rank: 0,
-        username: user.username,
-        referralCode: user.referralCode,
-        totalPnlSol: Number(totalPnlSol.toFixed(2)),
-        totalPnlPercent: Number(totalPnlPercent.toFixed(1)),
-        winRatePercent: trades.length > 0
-          ? Math.round((trades.filter(t => (t.pnlSol || 0) > 0).length / trades.length) * 100)
-          : 75,
-        totalTrades: trades.length,
-        isCurrentUser: true,
-      };
-
-      const combined = [...base, userRankEntry].sort((a, b) => b.totalPnlSol - a.totalPnlSol);
-      return combined.map((entry, index) => ({
-        ...entry,
-        rank: index + 1,
-      }));
-    }
-    return base;
-  }, [user, totalPnlSol, totalPnlPercent, trades]);
+    return getRealDatabaseLeaderboard(user?.id, tokenPrices);
+  }, [user?.id, tokenPrices, trades, positions]);
 
   // Auth Functions
   const signUp = (username: string, email: string, pass: string) => {
@@ -712,8 +692,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanUser = username.trim();
     const cleanEmail = email.trim().toLowerCase();
 
-    if (users.some(u => u.username.toLowerCase() === cleanUser.toLowerCase() || u.email.toLowerCase() === cleanEmail)) {
-      return { success: false, error: t('authErrorUserExists') };
+    // Verify uniqueness of username and email
+    if (users.some(u => u.username.toLowerCase() === cleanUser.toLowerCase())) {
+      return { success: false, error: 'Username is already taken. Please choose another.' };
+    }
+    if (users.some(u => u.email.toLowerCase() === cleanEmail)) {
+      return { success: false, error: 'An account with this email already exists.' };
     }
 
     const newUser: User = {
@@ -731,7 +715,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     persistCurrentUser(newUser);
     setUserState(newUser);
 
-    // Initial 100 Virtual SOL
+    // Initial 100 Virtual SOL with 0 trades, 0 positions
     const initialWallet: DemoWallet = {
       userId: newUser.id,
       virtualSolBalance: 100.0,
@@ -741,6 +725,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     updateWalletForUser(initialWallet);
     setWallet(initialWallet);
+    setPositions([]);
+    setTrades([]);
+    setActiveTab('dashboard');
 
     addToast('success', t('authSuccess'), t('initialSolGift'));
     setAuthModalOpen(false);
@@ -761,6 +748,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     persistCurrentUser(matched);
     setUserState(matched);
+    setActiveTab('dashboard');
     addToast('success', t('authSuccess'), `Logged in as ${matched.username}`);
     setAuthModalOpen(false);
     return { success: true };
@@ -769,6 +757,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signOut = () => {
     persistCurrentUser(null);
     setUserState(null);
+    setWallet({
+      userId: '',
+      virtualSolBalance: 0,
+      initialSolBalance: 100.0,
+      totalDepositedSol: 0,
+      totalTradesCount: 0,
+    });
+    setPositions([]);
+    setTrades([]);
+    setWatchlist([]);
+    setActiveTab('dashboard');
     addToast('info', 'Logged Out', 'You have been logged out.');
   };
 

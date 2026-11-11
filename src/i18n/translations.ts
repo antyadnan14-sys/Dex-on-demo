@@ -167,6 +167,11 @@ export const translations = {
     winRate: 'Win Rate',
     totalTrades: 'Trades',
     yourRank: 'Your Rank',
+    noTradersYet: 'No traders yet. Be the first!',
+    noTradersSub: 'Execute simulated trades to rank on the public Solana DEX leaderboard.',
+    startTradingBtn: 'Start Trading on DEX ON DEMO',
+    authRequiredTitle: 'Sign In to DEX ON DEMO',
+    authRequiredSub: 'Trade Solana memecoins with 100 Virtual SOL. Access live DexScreener charts and automated TP/SL triggers.',
 
     // Referral
     referralTitle: 'Referral Dashboard',
@@ -380,6 +385,11 @@ export const translations = {
     winRate: 'Kason Nasara',
     totalTrades: 'Yawan Ciniki',
     yourRank: 'Matsayinka',
+    noTradersYet: 'Babu \'yan ciniki tukuna. Zama na farko!',
+    noTradersSub: 'Yi ciniki na gwaji domin bayyana a kan teburin \'yan ciniki na Solana DEX.',
+    startTradingBtn: 'Fara Ciniki a DEX ON DEMO',
+    authRequiredTitle: 'Shiga DEX ON DEMO',
+    authRequiredSub: 'Yi cinikin kudaden Solana da 100 Virtual SOL na gwaji.',
 
     // Referral
     referralTitle: 'Dandalin Gayyata',
