@@ -167,13 +167,14 @@ export function getWalletForUser(userId: string): DemoWallet {
   if (allWallets[userId]) {
     return allWallets[userId];
   }
-  // Initialize new user with 100 VIRTUAL SOL
+  // Initialize new user with 100 VIRTUAL SOL (98 available + 2 invested in starter position if demo guest)
+  const isGuest = userId === 'user_demo_guest';
   const newWallet: DemoWallet = {
     userId,
-    virtualSolBalance: 100.0,
+    virtualSolBalance: isGuest ? 98.0 : 100.0,
     initialSolBalance: 100.0,
     totalDepositedSol: 0,
-    totalTradesCount: 0,
+    totalTradesCount: isGuest ? 1 : 0,
   };
   allWallets[userId] = newWallet;
   setStorageItem(STORAGE_KEYS.WALLETS, allWallets);
@@ -189,7 +190,38 @@ export function updateWalletForUser(wallet: DemoWallet): void {
 // Positions Management
 export function getPositionsForUser(userId: string): Position[] {
   const allPositions = getStorageItem<Position[]>(STORAGE_KEYS.POSITIONS, []);
-  return allPositions.filter(p => p.userId === userId);
+  const userPositions = allPositions.filter(p => p.userId === userId);
+
+  if (userPositions.length === 0 && userId === 'user_demo_guest') {
+    const starterPos: Position = {
+      id: 'pos_starter_bonk',
+      userId: 'user_demo_guest',
+      tokenAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+      tokenSymbol: 'BONK',
+      tokenName: 'Bonk',
+      tokenLogo: 'https://arweave.net/hQiPZOsRZXGXBJd_82PhVdlM_hACsT_q6wqwf5c90TU',
+      amountTokens: 25000000,
+      entryPriceSol: 0.00000008,
+      entryPriceUsd: 0.00001508,
+      entryMarketCapUsd: 1200000000,
+      totalSolInvested: 2.0,
+      entryTimestamp: Date.now() - 3600000 * 4,
+      tpEnabled: true,
+      tpType: 'percentage',
+      tpValue: 50,
+      tpTriggerPriceSol: 0.00000012,
+      slEnabled: true,
+      slType: 'percentage',
+      slValue: 20,
+      slTriggerPriceSol: 0.000000064,
+      status: 'open',
+    };
+    allPositions.push(starterPos);
+    saveAllPositions(allPositions);
+    return [starterPos];
+  }
+
+  return userPositions;
 }
 
 export function saveAllPositions(positions: Position[]): void {
@@ -199,13 +231,38 @@ export function saveAllPositions(positions: Position[]): void {
 // Trade History
 export function getTradesForUser(userId: string): TradeOrder[] {
   const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
-  return allTrades.filter(t => t.userId === userId).sort((a, b) => b.timestamp - a.timestamp);
+  const userTrades = allTrades.filter(t => t.userId === userId);
+
+  if (userTrades.length === 0 && userId === 'user_demo_guest') {
+    const starterTrade: TradeOrder = {
+      id: 'trade_starter_bonk',
+      userId: 'user_demo_guest',
+      type: 'buy',
+      tokenAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+      tokenSymbol: 'BONK',
+      tokenName: 'Bonk',
+      tokenLogo: 'https://arweave.net/hQiPZOsRZXGXBJd_82PhVdlM_hACsT_q6wqwf5c90TU',
+      solAmount: 2.0,
+      tokenAmount: 25000000,
+      priceSol: 0.00000008,
+      priceUsd: 0.00001508,
+      slippagePercent: 1.0,
+      feeSol: 0.0005,
+      timestamp: Date.now() - 3600000 * 4,
+      triggerReason: 'manual',
+    };
+    allTrades.push(starterTrade);
+    setStorageItem(STORAGE_KEYS.TRADES, allTrades);
+    return [starterTrade];
+  }
+
+  return userTrades.sort((a, b) => b.timestamp - a.timestamp);
 }
 
 export function addTradeOrder(trade: TradeOrder): void {
   const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
   allTrades.unshift(trade);
-  setStorageItem(STORAGE_KEYS.TRADES, allTrades.slice(0, 300)); // Cap to recent 300
+  setStorageItem(STORAGE_KEYS.TRADES, allTrades.slice(0, 300));
 }
 
 // Watchlist

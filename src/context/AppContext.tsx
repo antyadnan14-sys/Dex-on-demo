@@ -358,33 +358,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setWallet(updatedWallet);
     updateWalletForUser(updatedWallet);
 
-    // Create Position
-    const newPosition: Position = {
-      id: 'pos_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      userId: user.id,
-      tokenAddress: token.address,
-      tokenSymbol: token.symbol,
-      tokenName: token.name,
-      tokenLogo: token.logoUrl,
-      amountTokens: tokensReceived,
-      entryPriceSol: effectivePriceSol,
-      entryPriceUsd: effectivePriceSol * solUsdtPrice,
-      entryMarketCapUsd: token.marketCapUsd,
-      totalSolInvested: solAmount,
-      entryTimestamp: Date.now(),
-      tpEnabled: tpConfig.enabled,
-      tpType: tpConfig.type,
-      tpValue: tpConfig.value,
-      tpTriggerPriceSol: tpConfig.triggerPriceSol,
-      slEnabled: slConfig.enabled,
-      slType: slConfig.type,
-      slValue: slConfig.value,
-      slTriggerPriceSol: slConfig.triggerPriceSol,
-      status: 'open',
-    };
-
     const currentPositions = getPositionsForUser(user.id);
-    const updatedPositions = [newPosition, ...currentPositions];
+    const existingOpenIndex = currentPositions.findIndex(
+      p => p.tokenAddress.toLowerCase() === token.address.toLowerCase() && p.status === 'open'
+    );
+
+    let updatedPositions: Position[];
+    if (existingOpenIndex !== -1) {
+      // Merge multiple buys of same token: calculate weighted average entry price
+      const existing = currentPositions[existingOpenIndex];
+      const newTotalTokens = existing.amountTokens + tokensReceived;
+      const newTotalInvestedSol = existing.totalSolInvested + solAmount;
+      const weightedAvgEntrySol = newTotalInvestedSol / newTotalTokens;
+      const weightedAvgEntryUsd = weightedAvgEntrySol * solUsdtPrice;
+
+      const mergedPos: Position = {
+        ...existing,
+        amountTokens: newTotalTokens,
+        totalSolInvested: newTotalInvestedSol,
+        entryPriceSol: weightedAvgEntrySol,
+        entryPriceUsd: weightedAvgEntryUsd,
+        tpEnabled: tpConfig.enabled ? true : existing.tpEnabled,
+        tpType: tpConfig.enabled ? tpConfig.type : existing.tpType,
+        tpValue: tpConfig.enabled ? tpConfig.value : existing.tpValue,
+        tpTriggerPriceSol: tpConfig.enabled ? tpConfig.triggerPriceSol : existing.tpTriggerPriceSol,
+        slEnabled: slConfig.enabled ? true : existing.slEnabled,
+        slType: slConfig.enabled ? slConfig.type : existing.slType,
+        slValue: slConfig.enabled ? slConfig.value : existing.slValue,
+        slTriggerPriceSol: slConfig.enabled ? slConfig.triggerPriceSol : existing.slTriggerPriceSol,
+      };
+
+      updatedPositions = [...currentPositions];
+      updatedPositions[existingOpenIndex] = mergedPos;
+    } else {
+      // Create new Position
+      const newPosition: Position = {
+        id: 'pos_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        userId: user.id,
+        tokenAddress: token.address,
+        tokenSymbol: token.symbol,
+        tokenName: token.name,
+        tokenLogo: token.logoUrl,
+        amountTokens: tokensReceived,
+        entryPriceSol: effectivePriceSol,
+        entryPriceUsd: effectivePriceSol * solUsdtPrice,
+        entryMarketCapUsd: token.marketCapUsd,
+        totalSolInvested: solAmount,
+        entryTimestamp: Date.now(),
+        tpEnabled: tpConfig.enabled,
+        tpType: tpConfig.type,
+        tpValue: tpConfig.value,
+        tpTriggerPriceSol: tpConfig.triggerPriceSol,
+        slEnabled: slConfig.enabled,
+        slType: slConfig.type,
+        slValue: slConfig.value,
+        slTriggerPriceSol: slConfig.triggerPriceSol,
+        status: 'open',
+      };
+      updatedPositions = [newPosition, ...currentPositions];
+    }
+
     setPositions(updatedPositions);
     saveAllPositions(updatedPositions);
 

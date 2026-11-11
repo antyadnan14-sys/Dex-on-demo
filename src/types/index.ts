@@ -56,6 +56,29 @@ export interface Position {
   realizedPnlPercent?: number;
 }
 
+export interface TokenPnlData {
+  tokenAddress: string;
+  tokenSymbol: string;
+  tokenName: string;
+  tokenLogo: string;
+  tokenDescription?: string;
+  numTrades: number;
+  status: 'OPEN' | 'CLOSED';
+  entryPriceSol: number;
+  entryPriceUsd: number;
+  currentPriceSol: number;
+  currentPriceUsd: number;
+  quantityBought: number;
+  currentHolding: number;
+  totalInvestedSol: number;
+  currentValueSol: number;
+  pnlSol: number;
+  pnlUsd: number;
+  pnlPercent: number;
+  positionId?: string;
+  openPosition?: Position;
+}
+
 export interface TradeOrder {
   id: string;
   userId: string;
