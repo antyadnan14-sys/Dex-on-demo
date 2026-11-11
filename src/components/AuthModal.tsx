@@ -60,9 +60,11 @@ export const AuthModal: React.FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-cyan-400 to-[#00FFA3] flex items-center justify-center text-slate-950 font-black text-xs">
-              DOD
-            </div>
+            <img
+              src="/app-icon.png"
+              alt="DEX ON DEMO"
+              className="w-7 h-7 rounded-lg object-cover border border-emerald-500/40 shadow-sm"
+            />
             <h3 className="text-base sm:text-lg font-bold text-white">
               {mode === 'signup' ? t('createAccount') : mode === 'login' ? t('signIn') : t('resetPassword')}
             </h3>

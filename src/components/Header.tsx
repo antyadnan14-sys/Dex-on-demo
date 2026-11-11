@@ -41,10 +41,12 @@ export const Header: React.FC = () => {
             onClick={() => setActiveTab('dashboard')}
             className="flex items-center gap-2 text-left group"
           >
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-[#00FFA3] flex items-center justify-center p-0.5 shadow-md shadow-cyan-500/20 group-hover:scale-105 transition-transform">
-              <div className="w-full h-full bg-[#070B14] rounded-[6px] flex items-center justify-center">
-                <TrendingUp className="w-4 h-4 text-[#00FFA3]" />
-              </div>
+            <div className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-xl overflow-hidden shadow-lg shadow-[#00FFA3]/20 group-hover:scale-105 transition-transform border border-emerald-500/40 shrink-0 bg-[#070B14]">
+              <img
+                src="/app-icon.png"
+                alt="DEX ON DEMO"
+                className="w-full h-full object-cover"
+              />
             </div>
             <div>
               <span className="text-base sm:text-lg font-black tracking-tight text-white flex items-center gap-1.5">
