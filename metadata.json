@@ -1,0 +1,6 @@
+{
+  "name": "DEX ON DEMO",
+  "description": "Professional mobile-first Solana DEX trading simulator with live market charts, 100 virtual SOL demo wallet, automated TP/SL triggers, and shareable PNL cards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
