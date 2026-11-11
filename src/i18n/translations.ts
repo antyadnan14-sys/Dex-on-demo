@@ -155,9 +155,19 @@ export const translations = {
 
     // Watchlist
     watchlistTitle: 'Your Watchlist',
-    watchlistEmpty: 'Your watchlist is empty. Star tokens from Signals or Trade page to track them here.',
+    watchlistEmpty: 'Your Watchlist is empty',
+    watchlistEmptyTitle: 'Your Watchlist is empty',
+    watchlistEmptySub: 'Add tokens from Portfolio or Trade to monitor them here.',
     addToWatchlist: 'Add to Watchlist',
     removeFromWatchlist: 'Remove from Watchlist',
+    addedToWatchlist: 'added to Watchlist',
+    removedFromWatchlist: 'removed from Watchlist',
+    goToPortfolio: 'Go to Portfolio',
+    goToTrade: 'Go to Trade',
+    buySuccessful: 'BUY SUCCESSFUL',
+    sellSuccessful: 'SELL SUCCESSFUL',
+    tokenBoughtSuccess: 'bought successfully.',
+    tokenSoldSuccess: 'sold successfully.',
 
     // Leaderboard
     leaderboardTitle: 'Top Demo Traders',
@@ -373,9 +383,19 @@ export const translations = {
 
     // Watchlist
     watchlistTitle: 'Jerin Bibiyarka',
-    watchlistEmpty: 'Jerin bibiyarka fanko ne. Saka alamar tauraro a kudin da kake so don bibiya.',
+    watchlistEmpty: 'Jerin bibiyarka fanko ne',
+    watchlistEmptyTitle: 'Jerin bibiyarka fanko ne',
+    watchlistEmptySub: 'Kara kudaden da kake son bibiya daga sashen Portfolio ko Ciniki.',
     addToWatchlist: 'Saka a Jerin Bibiya',
     removeFromWatchlist: 'Cire daga Jerin Bibiya',
+    addedToWatchlist: 'an saka a Jerin Bibiya',
+    removedFromWatchlist: 'an cire daga Jerin Bibiya',
+    goToPortfolio: 'Je zuwa Portfolio',
+    goToTrade: 'Je zuwa Ciniki',
+    buySuccessful: 'CINIKIN SAYE YA YI NASARA',
+    sellSuccessful: 'CINIKIN SAYARWA YA YI NASARA',
+    tokenBoughtSuccess: 'an saya cikin nasara.',
+    tokenSoldSuccess: 'an sayar cikin nasara.',
 
     // Leaderboard
     leaderboardTitle: 'Gwarzayen Yan Ciniki na Gwaji',

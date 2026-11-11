@@ -254,11 +254,11 @@ export function getRealDatabaseLeaderboard(
   }));
 }
 
-// Watchlist: User-isolated
+// Watchlist: User-isolated and strictly user-controlled (NEVER automatically or hardcoded)
 export function getWatchlistForUser(userId: string): string[] {
   if (!userId || userId === 'user_demo_guest') return [];
   const allWatchlists = getStorageItem<Record<string, string[]>>(STORAGE_KEYS.WATCHLIST, {});
-  return allWatchlists[userId] || ['DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm', 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN'];
+  return allWatchlists[userId] || [];
 }
 
 export function toggleWatchlistToken(userId: string, tokenAddress: string): string[] {

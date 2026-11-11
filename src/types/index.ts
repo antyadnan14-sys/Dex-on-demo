@@ -140,7 +140,11 @@ export interface LeaderboardTrader {
 
 export interface NotificationToast {
   id: string;
-  type: 'success' | 'error' | 'info' | 'tp' | 'sl';
+  type: 'success' | 'error' | 'info' | 'tp' | 'sl' | 'buy' | 'sell';
   title: string;
   message: string;
+  tokenSymbol?: string;
+  tokenName?: string;
+  tradeType?: 'BUY' | 'SELL';
+  amountText?: string;
 }
