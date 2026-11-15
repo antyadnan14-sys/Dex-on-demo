@@ -32,6 +32,8 @@ export const DashboardView: React.FC = () => {
     claimFaucet,
     setActiveTab,
     setSelectedToken,
+    openTokenInTrade,
+    getTokenPrice,
     announcements,
     language,
     t,
@@ -253,14 +255,14 @@ export const DashboardView: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {POPULAR_SOLANA_TOKENS.slice(0, 6).map(token => {
-            const isGreen = token.priceChange24h >= 0;
+            const live = getTokenPrice(token.address);
+            const displayUsd = live?.priceUsd ?? token.priceUsd;
+            const displayChange = live?.change24h ?? token.priceChange24h;
+            const isGreen = displayChange >= 0;
             return (
               <div
                 key={token.address}
-                onClick={() => {
-                  setSelectedToken(token);
-                  setActiveTab('trade');
-                }}
+                onClick={() => openTokenInTrade(token)}
                 className="cursor-pointer p-3.5 bg-[#0D1527] hover:bg-[#111C35] border border-slate-800 hover:border-cyan-500/40 rounded-xl transition-all group flex items-center justify-between"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -290,13 +292,13 @@ export const DashboardView: React.FC = () => {
 
                 <div className="text-right shrink-0 font-mono">
                   <div className="text-xs sm:text-sm font-bold text-white">
-                    ${token.priceUsd < 0.01 ? token.priceUsd.toFixed(6) : token.priceUsd.toFixed(3)}
+                    ${displayUsd < 0.01 ? displayUsd.toFixed(6) : displayUsd.toFixed(3)}
                   </div>
                   <div className={`text-xs font-semibold flex items-center justify-end gap-0.5 ${
                     isGreen ? 'text-[#00FFA3]' : 'text-rose-400'
                   }`}>
                     {isGreen ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                    <span>{isGreen ? '+' : ''}{token.priceChange24h.toFixed(1)}%</span>
+                    <span>{isGreen ? '+' : ''}{displayChange.toFixed(1)}%</span>
                   </div>
                 </div>
               </div>

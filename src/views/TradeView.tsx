@@ -29,10 +29,11 @@ export const TradeView: React.FC = () => {
     wallet,
     executeBuy,
     executeSell,
+    isProcessingTrade,
     positions,
-    watchlist,
     toggleWatchlist,
     isWatched,
+    getTokenPrice,
     currency,
     setCurrency,
     solUsdtPrice,
@@ -149,6 +150,7 @@ export const TradeView: React.FC = () => {
     : 0;
 
   const handleBuy = () => {
+    if (isProcessingTrade) return;
     if (parsedInputAmount <= 0) {
       addToast('error', 'Invalid Amount', `Please enter a valid ${currency} amount.`);
       return;
@@ -178,16 +180,15 @@ export const TradeView: React.FC = () => {
   };
 
   const handleSell = () => {
+    if (isProcessingTrade) return;
     if (openPositionsForToken.length === 0) {
       addToast('error', 'No Holdings', 'You do not own any active position in this token.');
       return;
     }
-    // Sell across open positions
-    openPositionsForToken.forEach(pos => {
-      executeSell(pos.id, sellPercent, slippage, 'manual');
-    });
+    executeSell(openPositionsForToken[0].id, sellPercent, slippage, 'manual');
   };
 
+  const selectedLivePrice = getTokenPrice(selectedToken.address);
   const isGreen = selectedToken.priceChange24h >= 0;
 
   return (
@@ -234,11 +235,22 @@ export const TradeView: React.FC = () => {
           <span className="text-[11px] text-slate-500 shrink-0 font-medium mr-1">Hot:</span>
           {POPULAR_SOLANA_TOKENS.slice(0, 8).map(token => {
             const isSelected = selectedToken.address === token.address;
+            const livePill = getTokenPrice(token.address);
+            const changeVal = livePill?.change24h ?? token.priceChange24h;
             return (
               <button
                 key={token.address}
                 onClick={() => {
-                  setSelectedToken(token);
+                  const synced = livePill
+                    ? {
+                        ...token,
+                        priceSol: livePill.priceSol,
+                        priceUsd: livePill.priceUsd,
+                        marketCapUsd: livePill.marketCapUsd || token.marketCapUsd,
+                        priceChange24h: livePill.change24h,
+                      }
+                    : token;
+                  setSelectedToken(synced);
                   setCaInput(token.address);
                 }}
                 className={`px-2.5 py-1 text-xs font-bold rounded-lg shrink-0 transition-colors flex items-center gap-1.5 ${
@@ -248,8 +260,8 @@ export const TradeView: React.FC = () => {
                 }`}
               >
                 <span>${token.symbol}</span>
-                <span className={`text-[10px] font-mono ${token.priceChange24h >= 0 ? 'text-[#00FFA3]' : 'text-rose-400'}`}>
-                  {token.priceChange24h >= 0 ? '+' : ''}{token.priceChange24h.toFixed(0)}%
+                <span className={`text-[10px] font-mono ${changeVal >= 0 ? 'text-[#00FFA3]' : 'text-rose-400'}`}>
+                  {changeVal >= 0 ? '+' : ''}{changeVal.toFixed(0)}%
                 </span>
               </button>
             );
@@ -278,13 +290,24 @@ export const TradeView: React.FC = () => {
                 {selectedToken.name}
               </span>
               <button
-                onClick={() => toggleWatchlist(selectedToken.address)}
-                className={`p-1 rounded-md transition-colors ${
-                  isWatched(selectedToken.address) ? 'text-amber-400' : 'text-slate-500 hover:text-slate-300'
+                type="button"
+                onClick={() =>
+                  toggleWatchlist({
+                    address: selectedToken.address,
+                    name: selectedToken.name,
+                    symbol: selectedToken.symbol,
+                    logoUrl: selectedToken.logoUrl,
+                  })
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                  isWatched(selectedToken.address)
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/50'
+                    : 'bg-[#070B14] text-slate-400 border-slate-700 hover:text-amber-300'
                 }`}
-                title="Toggle Watchlist"
+                title={isWatched(selectedToken.address) ? t('removeFromWatchlist') : t('addToWatchlist')}
               >
-                <Star className={`w-4 h-4 ${isWatched(selectedToken.address) ? 'fill-amber-400' : ''}`} />
+                <Star className={`w-3.5 h-3.5 ${isWatched(selectedToken.address) ? 'fill-amber-400 text-amber-400' : ''}`} />
+                <span className="hidden sm:inline">{isWatched(selectedToken.address) ? 'Watchlisted' : 'Watchlist'}</span>
               </button>
             </div>
             
@@ -299,8 +322,19 @@ export const TradeView: React.FC = () => {
 
         {/* Live Price & Change */}
         <div className="text-right font-mono">
-          <div className="text-lg sm:text-2xl font-black text-white tabular-nums">
-            ${selectedToken.priceUsd < 0.01 ? selectedToken.priceUsd.toFixed(6) : selectedToken.priceUsd.toFixed(4)}
+          <div className="flex items-center justify-end gap-1.5">
+            <span
+              className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                selectedLivePrice?.isStale
+                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                  : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+              }`}
+            >
+              {selectedLivePrice?.isStale ? 'DELAYED' : 'LIVE'}
+            </span>
+            <div className="text-lg sm:text-2xl font-black text-white tabular-nums">
+              ${selectedToken.priceUsd < 0.01 ? selectedToken.priceUsd.toFixed(6) : selectedToken.priceUsd.toFixed(4)}
+            </div>
           </div>
           <div className="flex items-center justify-end gap-2 text-xs">
             <span className="text-slate-400">
@@ -311,6 +345,11 @@ export const TradeView: React.FC = () => {
               {isGreen ? '+' : ''}{selectedToken.priceChange24h.toFixed(2)}%
             </span>
           </div>
+          {selectedLivePrice?.lastUpdated && (
+            <span className="text-[10px] text-slate-500 block">
+              Updated {new Date(selectedLivePrice.lastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </span>
+          )}
         </div>
       </div>
 
@@ -319,19 +358,31 @@ export const TradeView: React.FC = () => {
         <div className="p-3 bg-[#0D1527] border border-slate-800 rounded-xl">
           <span className="text-[11px] text-slate-400 block">{t('marketCap')}</span>
           <span className="text-sm font-bold font-mono text-white mt-0.5 block">
-            ${(selectedToken.marketCapUsd / 1000000).toFixed(2)}M
+            {selectedToken.marketCapUsd >= 1_000_000
+              ? `$${(selectedToken.marketCapUsd / 1_000_000).toFixed(2)}M`
+              : selectedToken.marketCapUsd >= 1_000
+              ? `$${(selectedToken.marketCapUsd / 1_000).toFixed(1)}K`
+              : `$${selectedToken.marketCapUsd.toFixed(0)}`}
           </span>
         </div>
         <div className="p-3 bg-[#0D1527] border border-slate-800 rounded-xl">
           <span className="text-[11px] text-slate-400 block">{t('liquidity')}</span>
           <span className="text-sm font-bold font-mono text-white mt-0.5 block">
-            ${(selectedToken.liquidityUsd / 1000000).toFixed(2)}M
+            {selectedToken.liquidityUsd >= 1_000_000
+              ? `$${(selectedToken.liquidityUsd / 1_000_000).toFixed(2)}M`
+              : selectedToken.liquidityUsd >= 1_000
+              ? `$${(selectedToken.liquidityUsd / 1_000).toFixed(1)}K`
+              : `$${selectedToken.liquidityUsd.toFixed(0)}`}
           </span>
         </div>
         <div className="p-3 bg-[#0D1527] border border-slate-800 rounded-xl">
           <span className="text-[11px] text-slate-400 block">{t('vol24h')}</span>
           <span className="text-sm font-bold font-mono text-white mt-0.5 block">
-            ${(selectedToken.volume24hUsd / 1000000).toFixed(2)}M
+            {selectedToken.volume24hUsd >= 1_000_000
+              ? `$${(selectedToken.volume24hUsd / 1_000_000).toFixed(2)}M`
+              : selectedToken.volume24hUsd >= 1_000
+              ? `$${(selectedToken.volume24hUsd / 1_000).toFixed(1)}K`
+              : `$${selectedToken.volume24hUsd.toFixed(0)}`}
           </span>
         </div>
         <div className="p-3 bg-[#0D1527] border border-slate-800 rounded-xl">
@@ -779,13 +830,24 @@ export const TradeView: React.FC = () => {
 
             {/* BUY BUTTON */}
             <button
+              type="button"
               onClick={handleBuy}
-              className="w-full py-3.5 px-4 rounded-xl font-black text-sm sm:text-base text-slate-950 bg-[#00FFA3] hover:bg-[#05F292] active:scale-[0.98] transition-all shadow-xl shadow-[#00FFA3]/25 flex items-center justify-center gap-2 min-h-[48px]"
+              disabled={isProcessingTrade}
+              className="w-full py-3.5 px-4 rounded-xl font-black text-sm sm:text-base text-slate-950 bg-[#00FFA3] hover:bg-[#05F292] disabled:opacity-60 disabled:cursor-not-allowed active:scale-[0.98] transition-all shadow-xl shadow-[#00FFA3]/25 flex items-center justify-center gap-2 min-h-[48px]"
             >
-              <span>{t('confirmBuy')}</span>
-              <span className="text-xs font-mono bg-slate-950/20 px-2 py-0.5 rounded">
-                {currency === 'USDT' ? `$${amountInput} USDT` : `${amountInput} SOL`}
-              </span>
+              {isProcessingTrade ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
+                  <span>Processing Buy...</span>
+                </>
+              ) : (
+                <>
+                  <span>{t('confirmBuy')}</span>
+                  <span className="text-xs font-mono bg-slate-950/20 px-2 py-0.5 rounded">
+                    {currency === 'USDT' ? `$${amountInput} USDT` : `${amountInput} SOL`}
+                  </span>
+                </>
+              )}
             </button>
           </div>
         ) : (
@@ -834,15 +896,23 @@ export const TradeView: React.FC = () => {
 
             {/* SELL BUTTON */}
             <button
+              type="button"
               onClick={handleSell}
-              disabled={totalTokensHeld <= 0}
+              disabled={totalTokensHeld <= 0 || isProcessingTrade}
               className={`w-full py-3.5 px-4 rounded-xl font-black text-sm sm:text-base text-white transition-all shadow-xl flex items-center justify-center gap-2 min-h-[48px] ${
-                totalTokensHeld > 0
+                totalTokensHeld > 0 && !isProcessingTrade
                   ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-600/30 active:scale-[0.98]'
                   : 'bg-slate-800 text-slate-500 cursor-not-allowed'
               }`}
             >
-              <span>{t('confirmSell')} ({sellPercent}%)</span>
+              {isProcessingTrade ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Processing Sell...</span>
+                </>
+              ) : (
+                <span>{t('confirmSell')} ({sellPercent}%)</span>
+              )}
             </button>
           </div>
         )}

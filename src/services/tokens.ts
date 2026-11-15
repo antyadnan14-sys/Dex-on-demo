@@ -1,31 +1,36 @@
-import { TokenMarketData } from '../types';
+import { TokenMarketData, TokenLivePrice } from '../types';
 
-export const DEFAULT_SOL_USD_PRICE = 188.50; // Reference SOL price in USD/USDT
+export const SOL_MINT = 'So11111111111111111111111111111111111111112';
+export const DEFAULT_SOL_USD_PRICE = 188.50; // Reference SOL price fallback only if live API is unreachable
 export let SOL_USD_PRICE = DEFAULT_SOL_USD_PRICE;
 
-export async function fetchLiveSolPrice(): Promise<number> {
+export async function fetchLiveSolPrice(): Promise<{ price: number; ok: boolean }> {
   try {
-    const res = await fetch('https://api.dexscreener.com/latest/dex/tokens/So11111111111111111111111111111111111111112');
+    const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${SOL_MINT}`, {
+      headers: { Accept: 'application/json' },
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.pairs && data.pairs.length > 0) {
-        const solPairs = data.pairs.filter((p: any) => p.chainId === 'solana');
-        const bestPair = solPairs.length > 0
-          ? solPairs.sort((a: any, b: any) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]
-          : data.pairs[0];
-        const price = parseFloat(bestPair.priceUsd || '0');
-        if (price > 10 && price < 10000) {
+        const solPairs = data.pairs.filter(
+          (p: any) => p.chainId === 'solana' && p.baseToken?.address === SOL_MINT
+        );
+        const bestPair =
+          solPairs.length > 0
+            ? solPairs.sort((a: any, b: any) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]
+            : data.pairs.find((p: any) => p.chainId === 'solana') || data.pairs[0];
+        const price = parseFloat(bestPair?.priceUsd || '0');
+        if (Number.isFinite(price) && price > 5 && price < 10000) {
           SOL_USD_PRICE = price;
-          return price;
+          return { price, ok: true };
         }
       }
     }
   } catch (e) {
-    // Graceful fallback to cached / micro-fluctuated price
+    // Keep last valid SOL price on transient network failure
   }
-  return SOL_USD_PRICE;
+  return { price: SOL_USD_PRICE, ok: false };
 }
-
 
 export const POPULAR_SOLANA_TOKENS: TokenMarketData[] = [
   {
@@ -195,81 +200,180 @@ export const POPULAR_SOLANA_TOKENS: TokenMarketData[] = [
   }
 ];
 
+function extractLivePairPricing(pair: any, solUsdPrice: number): TokenLivePrice | null {
+  const priceUsd = parseFloat(pair?.priceUsd || '0');
+  const priceNative = parseFloat(pair?.priceNative || '0');
+  const effectiveSolPrice = solUsdPrice > 5 ? solUsdPrice : SOL_USD_PRICE;
+
+  // Use priceNative when quoted in SOL; otherwise convert priceUsd using live SOL/USD
+  const isQuotedInSol = pair?.quoteToken?.address === SOL_MINT || pair?.quoteToken?.symbol === 'SOL';
+  const priceSol = isQuotedInSol && Number.isFinite(priceNative) && priceNative > 0
+    ? priceNative
+    : (Number.isFinite(priceUsd) && priceUsd > 0 ? priceUsd / effectiveSolPrice : 0);
+
+  if (!Number.isFinite(priceSol) || priceSol <= 0 || !Number.isFinite(priceUsd) || priceUsd <= 0) {
+    return null;
+  }
+
+  return {
+    priceSol,
+    priceUsd,
+    marketCapUsd: Number(pair.marketCap || pair.fdv || 0),
+    liquidityUsd: Number(pair.liquidity?.usd || 0),
+    volume24hUsd: Number(pair.volume?.h24 || 0),
+    change24h: Number(pair.priceChange?.h24 || 0),
+    lastUpdated: Date.now(),
+    isStale: false,
+  };
+}
+
+/**
+ * Fetches live Solana DEX pricing & market caps for up to 30 token contract addresses at once.
+ * Strictly matches pairs by exact contract address (baseToken.address) so tokens are never mixed.
+ */
+export async function fetchLiveTokenPricesBatch(
+  addresses: string[],
+  solUsdPrice: number
+): Promise<{
+  prices: Record<string, TokenLivePrice>;
+  metadata: Record<string, { symbol: string; name: string; logoUrl?: string }>;
+  apiAvailable: boolean;
+}> {
+  const uniqueAddresses = Array.from(new Set(addresses.map(a => a.trim()).filter(a => a.length >= 20)));
+  const prices: Record<string, TokenLivePrice> = {};
+  const metadata: Record<string, { symbol: string; name: string; logoUrl?: string }> = {};
+
+  if (uniqueAddresses.length === 0) {
+    return { prices, metadata, apiAvailable: true };
+  }
+
+  let anyRequestSucceeded = false;
+
+  // DexScreener supports up to 30 addresses per comma-separated batch
+  for (let i = 0; i < uniqueAddresses.length; i += 30) {
+    const chunk = uniqueAddresses.slice(i, i + 30);
+    try {
+      const res = await fetch(
+        `https://api.dexscreener.com/latest/dex/tokens/${chunk.join(',')}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (!res.ok) continue;
+
+      const data = await res.json();
+      anyRequestSucceeded = true;
+      const pairs: any[] = Array.isArray(data?.pairs) ? data.pairs : [];
+
+      for (const requestedAddr of chunk) {
+        // Strict Solana contract address match on baseToken.address
+        let matchingPairs = pairs.filter(
+          (p: any) => p.chainId === 'solana' && p.baseToken?.address === requestedAddr
+        );
+
+        // Fallback if legacy record was saved with case mismatch
+        if (matchingPairs.length === 0) {
+          matchingPairs = pairs.filter(
+            (p: any) =>
+              p.chainId === 'solana' &&
+              p.baseToken?.address?.toLowerCase() === requestedAddr.toLowerCase()
+          );
+        }
+
+        if (matchingPairs.length === 0) continue;
+
+        // Pick highest liquidity Solana pool for reliable valuation
+        const bestPair = matchingPairs.sort(
+          (a: any, b: any) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0)
+        )[0];
+
+        const extracted = extractLivePairPricing(bestPair, solUsdPrice);
+        if (extracted) {
+          prices[requestedAddr] = extracted;
+          if (bestPair.baseToken?.address && bestPair.baseToken.address !== requestedAddr) {
+            prices[bestPair.baseToken.address] = extracted;
+          }
+          metadata[requestedAddr] = {
+            symbol: bestPair.baseToken?.symbol || '',
+            name: bestPair.baseToken?.name || '',
+            logoUrl: bestPair.info?.imageUrl,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('DexScreener batch fetch error:', err);
+    }
+  }
+
+  return { prices, metadata, apiAvailable: anyRequestSucceeded };
+}
+
 export async function fetchTokenByAddress(address: string): Promise<TokenMarketData | null> {
   const cleanAddress = address.trim();
   if (!cleanAddress || cleanAddress.length < 20) return null;
 
-  // Check preloaded first for instant detection
+  // Allow symbol shortcut match only for curated popular list
   const existing = POPULAR_SOLANA_TOKENS.find(
-    t => t.address.toLowerCase() === cleanAddress.toLowerCase() ||
-         t.symbol.toLowerCase() === cleanAddress.toLowerCase()
+    t => t.address === cleanAddress || t.address.toLowerCase() === cleanAddress.toLowerCase()
   );
+  const queryAddress = existing ? existing.address : cleanAddress;
 
   try {
-    const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${cleanAddress}`, {
-      headers: { 'Accept': 'application/json' },
+    const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${queryAddress}`, {
+      headers: { Accept: 'application/json' },
     });
     if (res.ok) {
       const data = await res.json();
       if (data.pairs && data.pairs.length > 0) {
-        // Prioritize Solana chain pairs
-        const solanaPairs = data.pairs.filter((p: any) => p.chainId === 'solana');
-        const bestPair = solanaPairs.length > 0
-          ? solanaPairs.sort((a: any, b: any) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]
-          : data.pairs[0];
+        const solanaPairs = data.pairs.filter(
+          (p: any) => p.chainId === 'solana' && p.baseToken?.address === queryAddress
+        );
+        const fallbackSolanaPairs =
+          solanaPairs.length > 0
+            ? solanaPairs
+            : data.pairs.filter((p: any) => p.chainId === 'solana');
 
-        const priceUsd = parseFloat(bestPair.priceUsd || '0');
-        const priceNative = parseFloat(bestPair.priceNative || '0');
-        const priceSol = priceNative > 0 ? priceNative : (priceUsd / SOL_USD_PRICE);
+        if (fallbackSolanaPairs.length > 0) {
+          const bestPair = fallbackSolanaPairs.sort(
+            (a: any, b: any) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0)
+          )[0];
 
-        return {
-          address: bestPair.baseToken?.address || cleanAddress,
-          symbol: bestPair.baseToken?.symbol || existing?.symbol || 'UNKNOWN',
-          name: bestPair.baseToken?.name || existing?.name || 'Solana Token',
-          logoUrl: bestPair.info?.imageUrl || existing?.logoUrl || `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanAddress}`,
-          priceUsd: priceUsd || (existing?.priceUsd ?? 0.001),
-          priceSol: priceSol || (existing?.priceSol ?? 0.00001),
-          liquidityUsd: bestPair.liquidity?.usd || existing?.liquidityUsd || 100000,
-          marketCapUsd: bestPair.marketCap || bestPair.fdv || existing?.marketCapUsd || 1000000,
-          volume24hUsd: bestPair.volume?.h24 || existing?.volume24hUsd || 50000,
-          priceChange24h: bestPair.priceChange?.h24 || existing?.priceChange24h || 0,
-          pairAddress: bestPair.pairAddress,
-          dexId: bestPair.dexId || 'raydium',
-          pairCreatedAt: bestPair.pairCreatedAt,
-          ageDays: bestPair.pairCreatedAt ? Math.floor((Date.now() - bestPair.pairCreatedAt) / (1000 * 60 * 60 * 24)) : (existing?.ageDays || 30),
-        };
+          const extracted = extractLivePairPricing(bestPair, SOL_USD_PRICE);
+          if (extracted) {
+            return {
+              address: bestPair.baseToken?.address || queryAddress,
+              symbol: bestPair.baseToken?.symbol || existing?.symbol || 'UNKNOWN',
+              name: bestPair.baseToken?.name || existing?.name || 'Solana Token',
+              logoUrl:
+                bestPair.info?.imageUrl ||
+                existing?.logoUrl ||
+                `https://api.dicebear.com/7.x/identicon/svg?seed=${queryAddress}`,
+              priceUsd: extracted.priceUsd,
+              priceSol: extracted.priceSol,
+              liquidityUsd: extracted.liquidityUsd || existing?.liquidityUsd || 0,
+              marketCapUsd: extracted.marketCapUsd || existing?.marketCapUsd || 0,
+              volume24hUsd: extracted.volume24hUsd || existing?.volume24hUsd || 0,
+              priceChange24h: extracted.change24h ?? existing?.priceChange24h ?? 0,
+              pairAddress: bestPair.pairAddress,
+              dexId: bestPair.dexId || 'raydium',
+              pairCreatedAt: bestPair.pairCreatedAt,
+              ageDays: bestPair.pairCreatedAt
+                ? Math.floor((Date.now() - bestPair.pairCreatedAt) / (1000 * 60 * 60 * 24))
+                : existing?.ageDays || 0,
+            };
+          }
+        }
       }
     }
   } catch (err) {
-    console.warn('DexScreener fetch fallback triggered:', err);
+    console.warn('DexScreener token fetch error:', err);
   }
 
-  // If live API is blocked or token not found on live dexscreener, use preloaded if available
+  // If live API is temporarily unavailable for a known popular token, return last known reference
+  // (Context will mark price as delayed/stale)
   if (existing) {
     return existing;
   }
 
-  // If user entered an arbitrary Solana base58 address, generate realistic token specs for simulation
-  if (cleanAddress.length >= 32 && cleanAddress.length <= 44) {
-    const mockHash = cleanAddress.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-    const mockPriceUsd = (mockHash % 10000) / 1000 + 0.005;
-    const mockMcap = mockPriceUsd * 100000000;
-    return {
-      address: cleanAddress,
-      symbol: cleanAddress.slice(0, 4).toUpperCase() + 'COIN',
-      name: `Solana Token ${cleanAddress.slice(0, 4)}`,
-      logoUrl: `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanAddress}`,
-      priceUsd: mockPriceUsd,
-      priceSol: mockPriceUsd / SOL_USD_PRICE,
-      liquidityUsd: mockMcap * 0.08,
-      marketCapUsd: mockMcap,
-      volume24hUsd: mockMcap * 0.25,
-      priceChange24h: ((mockHash % 60) - 20) * 1.5,
-      dexId: 'raydium',
-      ageDays: (mockHash % 90) + 1,
-    };
-  }
-
+  // Never invent fake prices for unknown tokens when market data is unavailable
   return null;
 }
 
@@ -277,11 +381,11 @@ export async function searchSolanaTokens(query: string): Promise<TokenMarketData
   const clean = query.trim().toLowerCase();
   if (!clean) return POPULAR_SOLANA_TOKENS;
 
-  // Search local preloaded first
   const localMatches = POPULAR_SOLANA_TOKENS.filter(
-    t => t.symbol.toLowerCase().includes(clean) ||
-         t.name.toLowerCase().includes(clean) ||
-         t.address.toLowerCase().includes(clean)
+    t =>
+      t.symbol.toLowerCase().includes(clean) ||
+      t.name.toLowerCase().includes(clean) ||
+      t.address.toLowerCase().includes(clean)
   );
 
   try {
@@ -290,35 +394,36 @@ export async function searchSolanaTokens(query: string): Promise<TokenMarketData
       const data = await res.json();
       if (data.pairs && data.pairs.length > 0) {
         const solanaPairs = data.pairs.filter((p: any) => p.chainId === 'solana');
-        const liveTokens: TokenMarketData[] = solanaPairs.slice(0, 8).map((p: any) => {
-          const priceUsd = parseFloat(p.priceUsd || '0');
-          const priceNative = parseFloat(p.priceNative || '0');
-          const priceSol = priceNative > 0 ? priceNative : (priceUsd / SOL_USD_PRICE);
-          return {
-            address: p.baseToken?.address || '',
-            symbol: p.baseToken?.symbol || 'UNKNOWN',
-            name: p.baseToken?.name || 'Solana Token',
-            logoUrl: p.info?.imageUrl || `https://api.dicebear.com/7.x/identicon/svg?seed=${p.baseToken?.address}`,
-            priceUsd,
-            priceSol,
-            liquidityUsd: p.liquidity?.usd || 0,
-            marketCapUsd: p.marketCap || p.fdv || 0,
-            volume24hUsd: p.volume?.h24 || 0,
-            priceChange24h: p.priceChange?.h24 || 0,
-            pairAddress: p.pairAddress,
-            dexId: p.dexId || 'raydium',
-            pairCreatedAt: p.pairCreatedAt,
-            ageDays: p.pairCreatedAt ? Math.floor((Date.now() - p.pairCreatedAt) / (1000 * 60 * 60 * 24)) : 10,
-          };
-        });
+        const liveTokens: TokenMarketData[] = solanaPairs
+          .slice(0, 8)
+          .map((p: any) => {
+            const extracted = extractLivePairPricing(p, SOL_USD_PRICE);
+            if (!extracted) return null;
+            return {
+              address: p.baseToken?.address || '',
+              symbol: p.baseToken?.symbol || 'UNKNOWN',
+              name: p.baseToken?.name || 'Solana Token',
+              logoUrl: p.info?.imageUrl || `https://api.dicebear.com/7.x/identicon/svg?seed=${p.baseToken?.address}`,
+              priceUsd: extracted.priceUsd,
+              priceSol: extracted.priceSol,
+              liquidityUsd: extracted.liquidityUsd,
+              marketCapUsd: extracted.marketCapUsd,
+              volume24hUsd: extracted.volume24hUsd,
+              priceChange24h: extracted.change24h,
+              pairAddress: p.pairAddress,
+              dexId: p.dexId || 'raydium',
+              pairCreatedAt: p.pairCreatedAt,
+              ageDays: p.pairCreatedAt ? Math.floor((Date.now() - p.pairCreatedAt) / (1000 * 60 * 60 * 24)) : 10,
+            } as TokenMarketData;
+          })
+          .filter((t: TokenMarketData | null): t is TokenMarketData => Boolean(t && t.address));
 
         const seen = new Set<string>();
-        const merged = [...liveTokens, ...localMatches].filter(t => {
+        return [...liveTokens, ...localMatches].filter(t => {
           if (seen.has(t.address)) return false;
           seen.add(t.address);
           return true;
         });
-        return merged;
       }
     }
   } catch (err) {

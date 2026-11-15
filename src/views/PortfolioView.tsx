@@ -9,19 +9,33 @@ import {
   Clock,
   Coins,
   History,
-  Filter,
   Layers,
   ArrowRight,
+  Star,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Position, TokenPnlData } from '../types';
 import { POPULAR_SOLANA_TOKENS } from '../services/tokens';
+
+function formatCompactUsd(val?: number): string {
+  if (!val || val <= 0) return '—';
+  if (val >= 1_000_000_000) return `$${(val / 1_000_000_000).toFixed(2)}B`;
+  if (val >= 1_000_000) return `$${(val / 1_000_000).toFixed(2)}M`;
+  if (val >= 1_000) return `$${(val / 1_000).toFixed(1)}K`;
+  return `$${val.toFixed(0)}`;
+}
 
 export const PortfolioView: React.FC = () => {
   const {
     positions,
     trades,
     tokenPrices,
+    getTokenPrice,
+    lastPriceSyncAt,
+    isRefreshingPrices,
+    refreshMarketPrices,
     investedSol,
     realizedPnlSol,
     unrealizedPnlSol,
@@ -31,6 +45,9 @@ export const PortfolioView: React.FC = () => {
     solUsdtPrice,
     formatCurrency,
     executeSell,
+    isProcessingTrade,
+    isWatched,
+    toggleWatchlist,
     setPnlModalPosition,
     setEditTpSlPosition,
     setActiveTab,
@@ -40,7 +57,6 @@ export const PortfolioView: React.FC = () => {
 
   // PNL Filter State: All, Profitable, Losing
   const [pnlFilter, setPnlFilter] = useState<'all' | 'profitable' | 'losing'>('all');
-  const [activeTabSub, setActiveTabSub] = useState<'pnl' | 'history'>('pnl');
 
   const isSol = currency === 'SOL';
   const totalValueSol = investedSol + unrealizedPnlSol;
@@ -53,20 +69,22 @@ export const PortfolioView: React.FC = () => {
 
   // =========================================================================
   // 1. PNL BY TOKEN: AGGREGATE TOKEN PNL FROM REAL SIMULATED TRADES & POSITIONS
+  // Preserves canonical Solana base58 contract addresses at all times
   // =========================================================================
   const tokenPnlList: TokenPnlData[] = useMemo(() => {
     const addressMap = new Map<string, {
+      canonicalAddress: string;
       symbol: string;
       name: string;
       logo: string;
       description?: string;
     }>();
 
-    // Collect all tokens traded by the user
     positions.forEach(p => {
       const lower = p.tokenAddress.toLowerCase();
       if (!addressMap.has(lower)) {
         addressMap.set(lower, {
+          canonicalAddress: p.tokenAddress,
           symbol: p.tokenSymbol,
           name: p.tokenName,
           logo: p.tokenLogo,
@@ -78,6 +96,7 @@ export const PortfolioView: React.FC = () => {
       const lower = t.tokenAddress.toLowerCase();
       if (!addressMap.has(lower)) {
         addressMap.set(lower, {
+          canonicalAddress: t.tokenAddress,
           symbol: t.tokenSymbol,
           name: t.tokenName,
           logo: t.tokenLogo,
@@ -85,13 +104,13 @@ export const PortfolioView: React.FC = () => {
       }
     });
 
-    // Match with popular token catalog for short description/fallback
     POPULAR_SOLANA_TOKENS.forEach(pt => {
       const lower = pt.address.toLowerCase();
       if (addressMap.has(lower)) {
         const existing = addressMap.get(lower)!;
         addressMap.set(lower, {
           ...existing,
+          canonicalAddress: pt.address,
           description: `${pt.symbol} · Solana SPL`,
         });
       }
@@ -99,10 +118,11 @@ export const PortfolioView: React.FC = () => {
 
     const list: TokenPnlData[] = [];
 
-    addressMap.forEach((meta, addr) => {
-      const tokenPositions = positions.filter(p => p.tokenAddress.toLowerCase() === addr);
+    addressMap.forEach((meta, lowerKey) => {
+      const canonicalAddr = meta.canonicalAddress;
+      const tokenPositions = positions.filter(p => p.tokenAddress.toLowerCase() === lowerKey);
       const openPos = tokenPositions.find(p => p.status === 'open');
-      const tokenTrades = trades.filter(t => t.tokenAddress.toLowerCase() === addr);
+      const tokenTrades = trades.filter(t => t.tokenAddress.toLowerCase() === lowerKey);
       const buyTrades = tokenTrades.filter(t => t.type === 'buy');
       const sellTrades = tokenTrades.filter(t => t.type === 'sell');
 
@@ -110,21 +130,23 @@ export const PortfolioView: React.FC = () => {
       const isOpen = Boolean(openPos && openPos.amountTokens > 0.000001);
       const status: 'OPEN' | 'CLOSED' = isOpen ? 'OPEN' : 'CLOSED';
 
-      // Total quantity bought
+      // Total quantity bought across buys
       const quantityBought = buyTrades.length > 0
         ? buyTrades.reduce((sum, t) => sum + t.tokenAmount, 0)
-        : (openPos ? openPos.amountTokens : tokenPositions.reduce((sum, p) => sum + p.amountTokens, 0));
+        : (openPos?.totalTokensBought || openPos?.amountTokens || tokenPositions.reduce((sum, p) => sum + (p.totalTokensBought || p.amountTokens), 0));
 
-      // Current holding
+      // Current holding (0 for fully closed positions)
       const currentHolding = isOpen && openPos ? openPos.amountTokens : 0;
 
-      // Current price
-      const popularToken = POPULAR_SOLANA_TOKENS.find(pt => pt.address.toLowerCase() === addr);
-      const livePriceSol = tokenPrices[addr]?.priceSol || openPos?.entryPriceSol || popularToken?.priceSol || (tokenTrades[0]?.priceSol) || 0.00001;
-      const currentPriceSol = (!isOpen && openPos?.closePriceSol) ? openPos.closePriceSol : livePriceSol;
-      const currentPriceUsd = currentPriceSol * solUsdtPrice;
+      // Live market price via exact contract address
+      const liveInfo = getTokenPrice(canonicalAddr);
+      const popularToken = POPULAR_SOLANA_TOKENS.find(pt => pt.address.toLowerCase() === lowerKey);
+      const lastValidPriceSol = liveInfo?.priceSol || openPos?.entryPriceSol || popularToken?.priceSol || tokenTrades[0]?.priceSol || 0;
+      const closedPos = !isOpen ? tokenPositions.find(p => p.status === 'closed') : undefined;
+      const currentPriceSol = (!isOpen && closedPos?.closePriceSol) ? closedPos.closePriceSol : lastValidPriceSol;
+      const currentPriceUsd = liveInfo?.priceUsd || (currentPriceSol * solUsdtPrice);
 
-      // Entry price
+      // Original entry price (never reset when current price moves; weighted average on multiple buys)
       let entryPriceSol = 0;
       if (openPos && openPos.entryPriceSol > 0) {
         entryPriceSol = openPos.entryPriceSol;
@@ -135,33 +157,43 @@ export const PortfolioView: React.FC = () => {
       } else if (tokenPositions.length > 0) {
         entryPriceSol = tokenPositions[0].entryPriceSol;
       }
-      const entryPriceUsd = entryPriceSol * solUsdtPrice;
+      const entryPriceUsd = openPos?.entryPriceUsd || (entryPriceSol * solUsdtPrice);
+      const entryMarketCapUsd = openPos?.entryMarketCapUsd || tokenPositions[0]?.entryMarketCapUsd || 0;
+      const currentMarketCapUsd = liveInfo?.marketCapUsd || popularToken?.marketCapUsd || 0;
 
-      // Total invested SOL
-      const totalInvestedSol = isOpen && openPos
+      // Remaining cost basis for OPEN, or total invested cost basis for CLOSED
+      const remainingCostBasisSol = isOpen && openPos
         ? openPos.totalSolInvested
         : (buyTrades.reduce((sum, t) => sum + t.solAmount, 0) || tokenPositions.reduce((sum, p) => sum + p.totalSolInvested, 0));
 
       const currentValueSol = currentHolding * currentPriceSol;
 
-      // Accurate PNL
-      let pnlSol = 0;
-      let pnlPercent = 0;
+      // Accurate PNL Formula:
+      // Realized PNL = Sum of actual simulated sale proceeds - Cost basis of tokens sold
+      const realizedSol = sellTrades.length > 0
+        ? sellTrades.reduce((sum, t) => sum + (t.pnlSol || 0), 0)
+        : tokenPositions.reduce((sum, p) => sum + (p.realizedPnlSol || 0), 0);
 
-      if (isOpen && openPos) {
-        pnlSol = currentValueSol - openPos.totalSolInvested;
-        pnlPercent = openPos.totalSolInvested > 0 ? (pnlSol / openPos.totalSolInvested) * 100 : 0;
+      // Unrealized PNL = Current Position Value - Remaining Position Cost Basis (OPEN only)
+      const unrealizedSol = (isOpen && openPos)
+        ? (currentValueSol - openPos.totalSolInvested)
+        : 0;
+
+      // Total PNL = Realized PNL + Unrealized PNL
+      const pnlSol = isOpen ? (unrealizedSol + realizedSol) : realizedSol;
+      let pnlPercent = 0;
+      if (isOpen && openPos && openPos.totalSolInvested > 0) {
+        pnlPercent = (unrealizedSol / openPos.totalSolInvested) * 100;
+      } else if (remainingCostBasisSol > 0) {
+        pnlPercent = (realizedSol / remainingCostBasisSol) * 100;
       } else {
-        const realizedFromPositions = tokenPositions.reduce((sum, p) => sum + (p.realizedPnlSol || 0), 0);
-        const realizedFromTrades = sellTrades.reduce((sum, t) => sum + (t.pnlSol || 0), 0);
-        pnlSol = realizedFromPositions !== 0 ? realizedFromPositions : realizedFromTrades;
-        pnlPercent = totalInvestedSol > 0 ? (pnlSol / totalInvestedSol) * 100 : (tokenPositions[0]?.realizedPnlPercent || 0);
+        pnlPercent = closedPos?.realizedPnlPercent || 0;
       }
 
       const pnlUsd = pnlSol * solUsdtPrice;
 
       list.push({
-        tokenAddress: addr,
+        tokenAddress: canonicalAddr,
         tokenSymbol: meta.symbol,
         tokenName: meta.name,
         tokenLogo: meta.logo,
@@ -170,11 +202,15 @@ export const PortfolioView: React.FC = () => {
         status,
         entryPriceSol,
         entryPriceUsd,
+        entryMarketCapUsd,
         currentPriceSol,
         currentPriceUsd,
+        currentMarketCapUsd,
+        lastUpdated: liveInfo?.lastUpdated || openPos?.lastPriceUpdatedAt,
+        isStale: liveInfo?.isStale ?? false,
         quantityBought,
         currentHolding,
-        totalInvestedSol,
+        totalInvestedSol: remainingCostBasisSol,
         currentValueSol,
         pnlSol,
         pnlUsd,
@@ -185,7 +221,7 @@ export const PortfolioView: React.FC = () => {
     });
 
     return list;
-  }, [positions, trades, tokenPrices, solUsdtPrice]);
+  }, [positions, trades, tokenPrices, solUsdtPrice, getTokenPrice]);
 
   // Apply filters: All, Profitable, Losing
   const filteredTokenPnl = useMemo(() => {
@@ -245,7 +281,7 @@ export const PortfolioView: React.FC = () => {
         {/* Title & Filter Controls Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-800/80">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Layers className="w-5 h-5 text-[#00FFA3]" />
               <h2 className="text-base sm:text-lg font-black tracking-wide text-white uppercase font-sans">
                 {t('pnlByToken')}
@@ -253,9 +289,23 @@ export const PortfolioView: React.FC = () => {
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800">
                 {currency} MODE
               </span>
+              <button
+                type="button"
+                onClick={() => refreshMarketPrices()}
+                disabled={isRefreshingPrices}
+                title="Refresh live token prices"
+                className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#070B14] border border-slate-700 hover:border-cyan-500/50 text-slate-300 flex items-center gap-1 transition-colors"
+              >
+                <RefreshCw className={`w-3 h-3 text-cyan-400 ${isRefreshingPrices ? 'animate-spin' : ''}`} />
+                <span>
+                  {lastPriceSyncAt
+                    ? new Date(lastPriceSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                    : 'Sync'}
+                </span>
+              </button>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Simulated profit and loss performance per traded Solana token.
+              Live DexScreener market tracking & simulated profit/loss per Solana token.
             </p>
           </div>
 
@@ -323,13 +373,14 @@ export const PortfolioView: React.FC = () => {
             {filteredTokenPnl.map(tokenItem => {
               const isProfit = tokenItem.pnlPercent >= 0;
               const isOpen = tokenItem.status === 'OPEN';
+              const watched = isWatched(tokenItem.tokenAddress);
 
               return (
                 <div
                   key={tokenItem.tokenAddress}
                   className="p-4 bg-[#070B14] border border-slate-800 hover:border-cyan-500/40 rounded-2xl transition-all shadow-md space-y-3"
                 >
-                  {/* Card Top Row: Logo, Name, Symbol, Description, Status & PNL % */}
+                  {/* Card Top Row: Logo, Name, Symbol, Watchlist Star, Status & PNL % */}
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="flex items-center gap-3 min-w-0">
                       <img
@@ -342,11 +393,34 @@ export const PortfolioView: React.FC = () => {
                         className="w-11 h-11 rounded-full bg-slate-800 border border-slate-700 shrink-0"
                       />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                           <span className="font-bold text-base sm:text-lg text-white">
                             ${tokenItem.tokenSymbol}
                           </span>
-                          
+
+                          {/* Watchlist Star Toggle Button */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              toggleWatchlist({
+                                address: tokenItem.tokenAddress,
+                                name: tokenItem.tokenName,
+                                symbol: tokenItem.tokenSymbol,
+                                logoUrl: tokenItem.tokenLogo,
+                              })
+                            }
+                            aria-label={watched ? t('removeFromWatchlist') : t('addToWatchlist')}
+                            title={watched ? t('removeFromWatchlist') : t('addToWatchlist')}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all min-h-[32px] active:scale-95 ${
+                              watched
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/50 hover:bg-amber-500/25'
+                                : 'bg-[#0D1527] text-slate-300 border-slate-700 hover:border-amber-400/50 hover:text-amber-300'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${watched ? 'text-amber-400 fill-amber-400' : ''}`} />
+                            <span>{watched ? 'Watchlisted' : t('addToWatchlist')}</span>
+                          </button>
+
                           {/* Position Status Badge: OPEN or CLOSED */}
                           <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border ${
                             isOpen
@@ -360,14 +434,44 @@ export const PortfolioView: React.FC = () => {
                           <span className="text-[10px] font-mono text-cyan-300 bg-cyan-950/60 px-1.5 py-0.5 rounded border border-cyan-800/50">
                             {tokenItem.numTrades} {t('tradesCount')}
                           </span>
+
+                          {/* Live / Delayed Price Status */}
+                          {isOpen && (
+                            <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                              tokenItem.isStale
+                                ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                            }`}>
+                              {tokenItem.isStale ? 'DELAYED' : 'LIVE'}
+                            </span>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5 truncate">
+                        <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5 truncate flex-wrap">
                           <span className="truncate">{tokenItem.tokenName}</span>
-                          <span>·</span>
-                          <span className="text-slate-500 text-[11px] truncate">
-                            {tokenItem.tokenDescription || 'Solana SPL'}
-                          </span>
+                          {tokenItem.currentMarketCapUsd ? (
+                            <>
+                              <span>·</span>
+                              <span className="text-cyan-300/80 text-[11px] font-mono">
+                                MCap: {formatCompactUsd(tokenItem.currentMarketCapUsd)}
+                                {tokenItem.entryMarketCapUsd && tokenItem.entryMarketCapUsd > 0
+                                  ? ` (Entry: ${formatCompactUsd(tokenItem.entryMarketCapUsd)})`
+                                  : ''}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span>·</span>
+                              <span className="text-slate-500 text-[11px] truncate">
+                                {tokenItem.tokenDescription || 'Solana SPL'}
+                              </span>
+                            </>
+                          )}
+                          {tokenItem.lastUpdated && (
+                            <span className="text-slate-500 text-[10px] font-mono">
+                              · {new Date(tokenItem.lastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -528,11 +632,16 @@ export const PortfolioView: React.FC = () => {
 
                         <button
                           type="button"
+                          disabled={isProcessingTrade}
                           onClick={() => executeSell(tokenItem.openPosition!.id, 100, 1.0, 'manual')}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 border border-rose-500/40 rounded-lg text-xs font-bold transition-colors min-h-[34px]"
+                          className="flex items-center gap-1 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/40 disabled:opacity-50 disabled:cursor-not-allowed text-rose-300 border border-rose-500/40 rounded-lg text-xs font-bold transition-colors min-h-[36px]"
                         >
-                          <XCircle className="w-3.5 h-3.5 text-rose-400" />
-                          <span>{t('closePosition')}</span>
+                          {isProcessingTrade ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-400" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-rose-400" />
+                          )}
+                          <span>{isProcessingTrade ? 'Processing...' : t('closePosition')}</span>
                         </button>
                       </div>
                     </div>

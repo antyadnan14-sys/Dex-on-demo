@@ -18,13 +18,13 @@ interface ShareablePnlModalProps {
 }
 
 export const ShareablePnlModal: React.FC<ShareablePnlModalProps> = ({ position, onClose }) => {
-  const { tokenPrices, user, currency, solUsdtPrice, t, addToast } = useApp();
+  const { getTokenPrice, user, currency, solUsdtPrice, t, addToast } = useApp();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [theme, setTheme] = useState<'neon' | 'navy' | 'obsidian'>('neon');
   const [cardCurrency, setCardCurrency] = useState<Currency>(currency);
   const [copied, setCopied] = useState(false);
 
-  const priceInfo = tokenPrices[position.tokenAddress] || {
+  const priceInfo = getTokenPrice(position.tokenAddress) || {
     priceSol: position.entryPriceSol,
     priceUsd: position.entryPriceUsd,
   };

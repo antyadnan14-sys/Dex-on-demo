@@ -22,6 +22,26 @@ export interface DemoWallet {
 
 export type TpSlType = 'percentage' | 'marketCap';
 
+export interface WatchlistItem {
+  userId: string;
+  tokenAddress: string;
+  tokenName: string;
+  tokenSymbol: string;
+  tokenLogo: string;
+  addedAt: number;
+}
+
+export interface TokenLivePrice {
+  priceSol: number;
+  priceUsd: number;
+  marketCapUsd: number;
+  liquidityUsd: number;
+  volume24hUsd: number;
+  change24h: number;
+  lastUpdated: number;
+  isStale: boolean;
+}
+
 export interface Position {
   id: string;
   userId: string;
@@ -30,11 +50,13 @@ export interface Position {
   tokenName: string;
   tokenLogo: string;
   amountTokens: number;
+  totalTokensBought?: number;
   entryPriceSol: number;
   entryPriceUsd: number;
   entryMarketCapUsd: number;
   totalSolInvested: number;
   entryTimestamp: number;
+  lastPriceUpdatedAt?: number;
   
   // Take Profit settings
   tpEnabled: boolean;
@@ -66,8 +88,12 @@ export interface TokenPnlData {
   status: 'OPEN' | 'CLOSED';
   entryPriceSol: number;
   entryPriceUsd: number;
+  entryMarketCapUsd?: number;
   currentPriceSol: number;
   currentPriceUsd: number;
+  currentMarketCapUsd?: number;
+  lastUpdated?: number;
+  isStale?: boolean;
   quantityBought: number;
   currentHolding: number;
   totalInvestedSol: number;

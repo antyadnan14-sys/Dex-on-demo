@@ -1,4 +1,5 @@
-import { User, DemoWallet, Position, TradeOrder, Announcement, LeaderboardTrader } from '../types';
+import { User, DemoWallet, Position, TradeOrder, Announcement, LeaderboardTrader, WatchlistItem, TokenLivePrice } from '../types';
+import { POPULAR_SOLANA_TOKENS } from './tokens';
 
 const STORAGE_KEYS = {
   USERS: 'dexondemo_users_v2',
@@ -9,6 +10,7 @@ const STORAGE_KEYS = {
   WATCHLIST: 'dexondemo_watchlist_v2',
   ANNOUNCEMENTS: 'dexondemo_announcements_v2',
   LANGUAGE: 'dexondemo_language_v2',
+  PRICE_CACHE: 'dexondemo_price_cache_v2',
 };
 
 // Deterministic secure hash simulation (prevents plaintext storage)
@@ -152,10 +154,15 @@ export function getPositionsForUser(userId: string): Position[] {
   return allPositions.filter(p => p.userId === userId);
 }
 
-export function saveAllPositions(positions: Position[]): void {
-  // Purge any guest entries to maintain database integrity
-  const cleanPositions = positions.filter(p => p.userId && p.userId !== 'user_demo_guest');
-  setStorageItem(STORAGE_KEYS.POSITIONS, cleanPositions);
+export function savePositionsForUser(userId: string, userPositions: Position[]): void {
+  if (!userId || userId === 'user_demo_guest') return;
+  const allPositions = getStorageItem<Position[]>(STORAGE_KEYS.POSITIONS, []);
+  // Preserve ALL other users' positions untouched; replace only this userId's positions
+  const otherUsersPositions = allPositions.filter(
+    p => p.userId && p.userId !== 'user_demo_guest' && p.userId !== userId
+  );
+  const cleanUserPositions = userPositions.map(p => ({ ...p, userId }));
+  setStorageItem(STORAGE_KEYS.POSITIONS, [...cleanUserPositions, ...otherUsersPositions]);
 }
 
 // Trade History: Strictly Isolated by User ID (Empty for new users)
@@ -169,9 +176,8 @@ export function addTradeOrder(trade: TradeOrder): void {
   if (!trade.userId || trade.userId === 'user_demo_guest') return;
   const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
   allTrades.unshift(trade);
-  // Cap history to recent 500 clean trades
   const cleanTrades = allTrades.filter(t => t.userId !== 'user_demo_guest');
-  setStorageItem(STORAGE_KEYS.TRADES, cleanTrades.slice(0, 500));
+  setStorageItem(STORAGE_KEYS.TRADES, cleanTrades.slice(0, 1000));
 }
 
 // =========================================================================
@@ -199,17 +205,20 @@ export function getRealDatabaseLeaderboard(
     const userPositions = allPositions.filter(p => p.userId === u.id);
     const closedPositions = userPositions.filter(p => p.status === 'closed');
     const openPositions = userPositions.filter(p => p.status === 'open');
+    const sellTrades = userTrades.filter(t => t.type === 'sell');
 
-    // Realized PNL from closed positions
-    let realizedPnlSol = 0;
-    closedPositions.forEach(p => {
-      realizedPnlSol += (p.realizedPnlSol || 0);
-    });
+    // Realized PNL from actual simulated sell proceeds minus cost basis of tokens sold
+    const realizedFromSells = sellTrades.reduce((sum, t) => sum + (t.pnlSol || 0), 0);
+    const realizedFromClosedPos = closedPositions.reduce((sum, p) => sum + (p.realizedPnlSol || 0), 0);
+    const realizedPnlSol = sellTrades.length > 0 ? realizedFromSells : realizedFromClosedPos;
 
-    // Unrealized PNL from open positions
+    // Unrealized PNL strictly from open positions (never closed)
     let unrealizedPnlSol = 0;
     openPositions.forEach(p => {
-      const livePrice = tokenPrices?.[p.tokenAddress]?.priceSol ?? p.entryPriceSol;
+      const livePrice =
+        tokenPrices?.[p.tokenAddress]?.priceSol ??
+        Object.entries(tokenPrices || {}).find(([k]) => k.toLowerCase() === p.tokenAddress.toLowerCase())?.[1]?.priceSol ??
+        p.entryPriceSol;
       const curValue = p.amountTokens * livePrice;
       unrealizedPnlSol += (curValue - p.totalSolInvested);
     });
@@ -219,14 +228,16 @@ export function getRealDatabaseLeaderboard(
     const totalPnlPercent = (totalPnlSol / initialSol) * 100;
 
     // Win rate: percentage of closed/sell orders that yielded positive PNL
-    const sellTrades = userTrades.filter(t => t.type === 'sell');
     let winRatePercent = 0;
     if (sellTrades.length > 0) {
       const profitableSells = sellTrades.filter(t => (t.pnlSol || 0) > 0).length;
       winRatePercent = Math.round((profitableSells / sellTrades.length) * 100);
     } else if (openPositions.length > 0) {
       const profitableOpen = openPositions.filter(p => {
-        const livePrice = tokenPrices?.[p.tokenAddress]?.priceSol ?? p.entryPriceSol;
+        const livePrice =
+          tokenPrices?.[p.tokenAddress]?.priceSol ??
+          Object.entries(tokenPrices || {}).find(([k]) => k.toLowerCase() === p.tokenAddress.toLowerCase())?.[1]?.priceSol ??
+          p.entryPriceSol;
         return (p.amountTokens * livePrice) > p.totalSolInvested;
       }).length;
       winRatePercent = Math.round((profitableOpen / openPositions.length) * 100);
@@ -254,26 +265,122 @@ export function getRealDatabaseLeaderboard(
   }));
 }
 
-// Watchlist: User-isolated and strictly user-controlled (NEVER automatically or hardcoded)
-export function getWatchlistForUser(userId: string): string[] {
+// =========================================================================
+// WATCHLIST: STRICTLY USER-ISOLATED & USER-CONTROLLED WITH FULL METADATA
+// Never automatically adds tokens. Never uses hardcoded default items.
+// =========================================================================
+export function getWatchlistForUser(userId: string): WatchlistItem[] {
   if (!userId || userId === 'user_demo_guest') return [];
-  const allWatchlists = getStorageItem<Record<string, string[]>>(STORAGE_KEYS.WATCHLIST, {});
-  return allWatchlists[userId] || [];
+  const allWatchlists = getStorageItem<Record<string, (WatchlistItem | string)[]>>(STORAGE_KEYS.WATCHLIST, {});
+  const rawList = allWatchlists[userId];
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+
+  // Normalize any legacy string entries into full WatchlistItem objects without losing data
+  let needsSave = false;
+  const normalized: WatchlistItem[] = [];
+  const seen = new Set<string>();
+
+  const userPositions = getPositionsForUser(userId);
+  const userTrades = getTradesForUser(userId);
+
+  for (const entry of rawList) {
+    if (typeof entry === 'string') {
+      needsSave = true;
+      const addr = entry.trim();
+      if (!addr || seen.has(addr.toLowerCase())) continue;
+      seen.add(addr.toLowerCase());
+
+      const pop = POPULAR_SOLANA_TOKENS.find(t => t.address.toLowerCase() === addr.toLowerCase());
+      const pos = userPositions.find(p => p.tokenAddress.toLowerCase() === addr.toLowerCase());
+      const trd = userTrades.find(t => t.tokenAddress.toLowerCase() === addr.toLowerCase());
+
+      normalized.push({
+        userId,
+        tokenAddress: pop?.address || pos?.tokenAddress || trd?.tokenAddress || addr,
+        tokenName: pop?.name || pos?.tokenName || trd?.tokenName || `Solana Token`,
+        tokenSymbol: pop?.symbol || pos?.tokenSymbol || trd?.tokenSymbol || addr.slice(0, 4).toUpperCase(),
+        tokenLogo: pop?.logoUrl || pos?.tokenLogo || trd?.tokenLogo || `https://api.dicebear.com/7.x/identicon/svg?seed=${addr}`,
+        addedAt: Date.now(),
+      });
+    } else if (entry && typeof entry === 'object' && entry.tokenAddress) {
+      const key = entry.tokenAddress.toLowerCase();
+      if (seen.has(key)) {
+        needsSave = true;
+        continue;
+      }
+      seen.add(key);
+      normalized.push({
+        ...entry,
+        userId,
+      });
+    }
+  }
+
+  if (needsSave) {
+    allWatchlists[userId] = normalized;
+    setStorageItem(STORAGE_KEYS.WATCHLIST, allWatchlists);
+  }
+
+  return normalized;
 }
 
-export function toggleWatchlistToken(userId: string, tokenAddress: string): string[] {
-  if (!userId || userId === 'user_demo_guest') return [];
-  const allWatchlists = getStorageItem<Record<string, string[]>>(STORAGE_KEYS.WATCHLIST, {});
-  const current = allWatchlists[userId] || [];
-  let updated: string[];
-  if (current.includes(tokenAddress)) {
-    updated = current.filter(a => a !== tokenAddress);
-  } else {
-    updated = [...current, tokenAddress];
+export function toggleWatchlistToken(
+  userId: string,
+  token: { address: string; name: string; symbol: string; logoUrl: string }
+): { items: WatchlistItem[]; action: 'added' | 'removed' } {
+  if (!userId || userId === 'user_demo_guest') {
+    return { items: [], action: 'removed' };
   }
+  const allWatchlists = getStorageItem<Record<string, WatchlistItem[]>>(STORAGE_KEYS.WATCHLIST, {});
+  const current = getWatchlistForUser(userId);
+  const cleanAddress = token.address.trim();
+
+  const existingIndex = current.findIndex(
+    item => item.tokenAddress.toLowerCase() === cleanAddress.toLowerCase()
+  );
+
+  let updated: WatchlistItem[];
+  let action: 'added' | 'removed';
+
+  if (existingIndex !== -1) {
+    updated = current.filter((_, idx) => idx !== existingIndex);
+    action = 'removed';
+  } else {
+    const newItem: WatchlistItem = {
+      userId,
+      tokenAddress: cleanAddress,
+      tokenName: token.name || token.symbol || 'Solana Token',
+      tokenSymbol: token.symbol || 'TOKEN',
+      tokenLogo: token.logoUrl || `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanAddress}`,
+      addedAt: Date.now(),
+    };
+    updated = [newItem, ...current];
+    action = 'added';
+  }
+
   allWatchlists[userId] = updated;
   setStorageItem(STORAGE_KEYS.WATCHLIST, allWatchlists);
-  return updated;
+  return { items: updated, action };
+}
+
+// Persisted Market Price Cache (keeps last valid price if API unavailable, never 0 or invented)
+export function getCachedTokenPrices(): Record<string, TokenLivePrice> {
+  const cached = getStorageItem<Record<string, TokenLivePrice>>(STORAGE_KEYS.PRICE_CACHE, {});
+  // Mark restored cached prices as stale until verified fresh from live API
+  const marked: Record<string, TokenLivePrice> = {};
+  Object.entries(cached).forEach(([addr, info]) => {
+    if (info && info.priceSol > 0 && info.priceUsd > 0) {
+      marked[addr] = {
+        ...info,
+        isStale: true,
+      };
+    }
+  });
+  return marked;
+}
+
+export function saveCachedTokenPrices(prices: Record<string, TokenLivePrice>): void {
+  setStorageItem(STORAGE_KEYS.PRICE_CACHE, prices);
 }
 
 // Announcements

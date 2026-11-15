@@ -6,18 +6,14 @@ import {
   TrendingUp,
   TrendingDown,
   ArrowRight,
-  Sparkles,
-  Zap,
-  BarChart2,
-  Clock,
-  ShieldCheck,
+  Star,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { POPULAR_SOLANA_TOKENS, SOL_USD_PRICE } from '../services/tokens';
+import { POPULAR_SOLANA_TOKENS } from '../services/tokens';
 import { TokenMarketData } from '../types';
 
 export const SignalsView: React.FC = () => {
-  const { setSelectedToken, setActiveTab, currency, t, addToast } = useApp();
+  const { openTokenInTrade, getTokenPrice, isWatched, toggleWatchlist, currency, t, addToast } = useApp();
   const [tab, setTab] = useState<'24h' | 'top20' | 'trending'>('24h');
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
 
@@ -30,23 +26,30 @@ export const SignalsView: React.FC = () => {
   };
 
   const handleTrade = (token: TokenMarketData) => {
-    setSelectedToken(token);
-    setActiveTab('trade');
+    openTokenInTrade(token);
   };
 
   const tokens = useMemo(() => {
-    const list = [...POPULAR_SOLANA_TOKENS];
+    const list = POPULAR_SOLANA_TOKENS.map(tok => {
+      const live = getTokenPrice(tok.address);
+      if (!live) return tok;
+      return {
+        ...tok,
+        priceSol: live.priceSol,
+        priceUsd: live.priceUsd,
+        marketCapUsd: live.marketCapUsd || tok.marketCapUsd,
+        volume24hUsd: live.volume24hUsd || tok.volume24hUsd,
+        priceChange24h: live.change24h,
+      };
+    });
     if (tab === '24h') {
-      // Sort by 24h percentage change
       return list.sort((a, b) => b.priceChange24h - a.priceChange24h);
     } else if (tab === 'top20') {
-      // Sort by 24h volume
       return list.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
     } else {
-      // Sort by market cap / trending
       return list.sort((a, b) => b.marketCapUsd - a.marketCapUsd);
     }
-  }, [tab]);
+  }, [tab, getTokenPrice]);
 
   return (
     <div className="space-y-4 pb-20">
@@ -171,6 +174,27 @@ export const SignalsView: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleWatchlist({
+                          address: token.address,
+                          name: token.name,
+                          symbol: token.symbol,
+                          logoUrl: token.logoUrl,
+                        });
+                      }}
+                      title={isWatched(token.address) ? t('removeFromWatchlist') : t('addToWatchlist')}
+                      className={`p-2 rounded-xl border transition-colors min-h-[38px] ${
+                        isWatched(token.address)
+                          ? 'bg-amber-500/15 text-amber-400 border-amber-500/40'
+                          : 'bg-[#070B14] text-slate-400 hover:text-amber-300 border-slate-800'
+                      }`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${isWatched(token.address) ? 'fill-amber-400' : ''}`} />
+                    </button>
+
                     <button
                       onClick={(e) => handleCopyCa(token.address, e)}
                       title={t('copyCa')}
