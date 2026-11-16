@@ -13,6 +13,43 @@ import {
 const SESSION_TOKEN_KEY = 'dexondemo_session_token_v2';
 const MIGRATED_FLAG_KEY = 'dexondemo_migrated_to_server_v1';
 
+// Tracks whether an authentic Node/Express API backend is active on this host.
+// On static/Vercel deployments where /api/* returns static 404s, falls back gracefully to local persistence.
+let backendAvailableCache: boolean | null = null;
+let backendProbePromise: Promise<boolean> | null = null;
+
+export function isBackendKnownAvailable(): boolean | null {
+  return backendAvailableCache;
+}
+
+export async function probeBackendHealth(): Promise<boolean> {
+  if (backendAvailableCache !== null) return backendAvailableCache;
+  if (backendProbePromise) return backendProbePromise;
+
+  backendProbePromise = (async () => {
+    try {
+      const res = await fetch('/api/health', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      const hasApiHeader = res.headers.get('X-DexOnDemo-Api') === '1';
+      if (res.ok && hasApiHeader) {
+        backendAvailableCache = true;
+        return true;
+      }
+      backendAvailableCache = false;
+      return false;
+    } catch {
+      backendAvailableCache = false;
+      return false;
+    } finally {
+      backendProbePromise = null;
+    }
+  })();
+
+  return backendProbePromise;
+}
+
 export function getSessionToken(): string | null {
   try {
     return localStorage.getItem(SESSION_TOKEN_KEY);
@@ -42,6 +79,14 @@ export interface AuthPayload {
   watchlist: WatchlistItem[];
 }
 
+export interface ApiResult<T> {
+  ok: boolean;
+  status: number;
+  data?: T;
+  error?: string;
+  isMissingBackend?: boolean;
+}
+
 async function apiRequest<T>(
   url: string,
   options: {
@@ -49,7 +94,16 @@ async function apiRequest<T>(
     body?: unknown;
     includeAuth?: boolean;
   } = {}
-): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+): Promise<ApiResult<T>> {
+  if (backendAvailableCache === false) {
+    return {
+      ok: false,
+      status: 404,
+      isMissingBackend: true,
+      error: 'Local persistence mode active',
+    };
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -66,6 +120,7 @@ async function apiRequest<T>(
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
+    const hasApiHeader = res.headers.get('X-DexOnDemo-Api') === '1';
     const text = await res.text();
     let parsed: any = undefined;
     try {
@@ -74,10 +129,24 @@ async function apiRequest<T>(
       parsed = undefined;
     }
 
+    if (hasApiHeader) {
+      backendAvailableCache = true;
+    } else if (res.status === 404 || res.status === 405) {
+      // Static hosting (e.g. Vercel without serverless routes) returns 404/405 without X-DexOnDemo-Api header
+      backendAvailableCache = false;
+      return {
+        ok: false,
+        status: res.status,
+        isMissingBackend: true,
+        error: 'Static hosting fallback',
+      };
+    }
+
     if (!res.ok) {
       return {
         ok: false,
         status: res.status,
+        isMissingBackend: false,
         error: parsed?.error || `Request failed (${res.status})`,
       };
     }
@@ -90,6 +159,7 @@ async function apiRequest<T>(
     return {
       ok: false,
       status: 0,
+      isMissingBackend: true,
       error: err?.message || 'Network connection error',
     };
   }
@@ -129,9 +199,18 @@ export async function apiGetMe() {
   return apiRequest<AuthPayload>('/api/me');
 }
 
-export async function apiMigrateLocalIfNeeded(): Promise<(AuthPayload & { token?: string }) | null> {
+export async function apiMigrateLocalIfNeeded(options?: {
+  force?: boolean;
+  preferredCurrentUserId?: string;
+}): Promise<(AuthPayload & { token?: string }) | null> {
   try {
-    if (localStorage.getItem(MIGRATED_FLAG_KEY) === '1') {
+    const backendOk = await probeBackendHealth();
+    if (!backendOk) {
+      return null;
+    }
+
+    const alreadyMigrated = localStorage.getItem(MIGRATED_FLAG_KEY) === '1';
+    if (alreadyMigrated && !options?.force) {
       return null;
     }
 
@@ -161,12 +240,12 @@ export async function apiMigrateLocalIfNeeded(): Promise<(AuthPayload & { token?
           positions: rawPositions ? JSON.parse(rawPositions) : [],
           trades: rawTrades ? JSON.parse(rawTrades) : [],
           watchlists: rawWatchlist ? JSON.parse(rawWatchlist) : {},
-          currentUserId: currentUser?.id || '',
+          currentUserId: options?.preferredCurrentUserId || currentUser?.id || '',
         },
       }
     );
 
-    if (res.ok && res.data) {
+    if (res.ok && res.data?.migrated) {
       localStorage.setItem(MIGRATED_FLAG_KEY, '1');
       if (res.data.token && res.data.user) {
         setSessionToken(res.data.token);

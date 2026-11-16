@@ -227,29 +227,22 @@ export function getRealDatabaseLeaderboard(
     const initialSol = 100.0;
     const totalPnlPercent = (totalPnlSol / initialSol) * 100;
 
-    // Win rate: percentage of closed/sell orders that yielded positive PNL
+    // Win rate: strictly from completed simulated trades (sell orders only)
+    const completedTrades = sellTrades.length;
     let winRatePercent = 0;
-    if (sellTrades.length > 0) {
+    if (completedTrades > 0) {
       const profitableSells = sellTrades.filter(t => (t.pnlSol || 0) > 0).length;
-      winRatePercent = Math.round((profitableSells / sellTrades.length) * 100);
-    } else if (openPositions.length > 0) {
-      const profitableOpen = openPositions.filter(p => {
-        const livePrice =
-          tokenPrices?.[p.tokenAddress]?.priceSol ??
-          Object.entries(tokenPrices || {}).find(([k]) => k.toLowerCase() === p.tokenAddress.toLowerCase())?.[1]?.priceSol ??
-          p.entryPriceSol;
-        return (p.amountTokens * livePrice) > p.totalSolInvested;
-      }).length;
-      winRatePercent = Math.round((profitableOpen / openPositions.length) * 100);
+      winRatePercent = Math.round((profitableSells / completedTrades) * 100);
     }
 
     eligibleTraders.push({
       rank: 0,
       username: u.username,
       referralCode: u.referralCode,
-      totalPnlSol: Number(totalPnlSol.toFixed(2)),
-      totalPnlPercent: Number(totalPnlPercent.toFixed(1)),
+      totalPnlSol: Number(totalPnlSol.toFixed(4)),
+      totalPnlPercent: Number(totalPnlPercent.toFixed(2)),
       winRatePercent,
+      completedTrades,
       totalTrades: userTrades.length,
       isCurrentUser: currentUserId === u.id,
     });
