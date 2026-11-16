@@ -10,46 +10,53 @@ export const AuthModal: React.FC = () => {
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   if (!authModalOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+    setSubmitting(true);
 
-    if (mode === 'signup') {
-      if (!username || !email || !password) {
-        setError('All fields are required.');
-        return;
+    try {
+      if (mode === 'signup') {
+        if (!username || !email || !password) {
+          setError('All fields are required.');
+          return;
+        }
+        if (password.length < 6) {
+          setError('Password must be at least 6 characters.');
+          return;
+        }
+        const res = await signUp(username, email, password);
+        if (!res.success) {
+          setError(res.error || 'Registration failed.');
+        }
+      } else if (mode === 'login') {
+        if (!username || !password) {
+          setError('Please enter your username/email and password.');
+          return;
+        }
+        const res = await signIn(username, password);
+        if (!res.success) {
+          setError(res.error || 'Login failed.');
+        }
+      } else if (mode === 'forgot') {
+        if (!email || !newPassword) {
+          setError('Please enter your email and a new password.');
+          return;
+        }
+        const res = await resetPassword(email, newPassword);
+        if (!res.success) {
+          setError(res.error || 'Password reset failed.');
+        } else {
+          setMode('login');
+        }
       }
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
-        return;
-      }
-      const res = signUp(username, email, password);
-      if (!res.success) {
-        setError(res.error || 'Registration failed.');
-      }
-    } else if (mode === 'login') {
-      if (!username || !password) {
-        setError('Please enter your username/email and password.');
-        return;
-      }
-      const res = signIn(username, password);
-      if (!res.success) {
-        setError(res.error || 'Login failed.');
-      }
-    } else if (mode === 'forgot') {
-      if (!email || !newPassword) {
-        setError('Please enter your email and a new password.');
-        return;
-      }
-      const res = resetPassword(email, newPassword);
-      if (!res.success) {
-        setError(res.error || 'Password reset failed.');
-      } else {
-        setMode('login');
-      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -206,7 +213,8 @@ export const AuthModal: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full py-3 rounded-xl font-bold text-xs sm:text-sm text-slate-950 bg-gradient-to-r from-cyan-400 to-[#00FFA3] hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 min-h-[44px]"
+            disabled={submitting}
+            className="w-full py-3 rounded-xl font-bold text-xs sm:text-sm text-slate-950 bg-gradient-to-r from-cyan-400 to-[#00FFA3] hover:brightness-110 active:scale-[0.98] disabled:opacity-60 transition-all flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 min-h-[44px]"
           >
             <span>{mode === 'signup' ? t('createAccount') : mode === 'login' ? t('login') : t('resetPassword')}</span>
             <ArrowRight className="w-4 h-4" />

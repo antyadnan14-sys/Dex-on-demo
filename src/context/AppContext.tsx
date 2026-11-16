@@ -17,25 +17,9 @@ import {
 } from '../types';
 import { translations } from '../i18n/translations';
 import {
-  getCurrentUser,
-  setCurrentUser as persistCurrentUser,
-  getAllUsers,
-  getWalletForUser,
-  updateWalletForUser,
-  getPositionsForUser,
-  savePositionsForUser,
-  getTradesForUser,
-  addTradeOrder,
-  getWatchlistForUser,
-  toggleWatchlistToken,
   getCachedTokenPrices,
   saveCachedTokenPrices,
-  getAnnouncements,
-  addAnnouncement as persistAnnouncement,
-  hashPassword,
-  generateReferralCode,
-  getRealDatabaseLeaderboard,
-  resetSystemData
+  getAnnouncements as getLocalAnnouncements,
 } from '../services/storage';
 import {
   POPULAR_SOLANA_TOKENS,
@@ -44,9 +28,29 @@ import {
   fetchLiveSolPrice,
   fetchLiveTokenPricesBatch
 } from '../services/tokens';
+import {
+  getSessionToken,
+  setSessionToken,
+  apiMigrateLocalIfNeeded,
+  apiGetMe,
+  apiSignUp,
+  apiLogin,
+  apiResetPassword,
+  apiLogout,
+  apiExecuteBuy,
+  apiExecuteSell,
+  apiUpdateTpSl,
+  apiClaimFaucet,
+  apiResetWallet,
+  apiToggleWatchlist,
+  apiGetAnnouncements,
+  apiAddAnnouncement,
+  apiGetGlobalLeaderboard,
+} from '../services/api';
 
 interface AppContextType {
   user: User | null;
+  isAuthHydrating: boolean;
   wallet: DemoWallet;
   language: Language;
   setLanguage: (lang: Language) => void;
@@ -84,41 +88,44 @@ interface AppContextType {
     tpConfig: { enabled: boolean; type: TpSlType; value: number; triggerPriceSol: number },
     slConfig: { enabled: boolean; type: TpSlType; value: number; triggerPriceSol: number },
     inputCurrency?: Currency
-  ) => { success: boolean; error?: string };
+  ) => Promise<{ success: boolean; error?: string }>;
 
   executeSell: (
     positionId: string,
     sellPercent: number,
     slippagePercent: number,
     reason?: 'manual' | 'take_profit' | 'stop_loss'
-  ) => { success: boolean; error?: string };
+  ) => Promise<{ success: boolean; error?: string }>;
 
   updatePositionTpSl: (
     positionId: string,
     tpConfig: { enabled: boolean; type: TpSlType; value: number; triggerPriceSol: number },
     slConfig: { enabled: boolean; type: TpSlType; value: number; triggerPriceSol: number }
-  ) => void;
+  ) => Promise<void>;
 
   // Faucet
-  claimFaucet: () => void;
+  claimFaucet: () => Promise<void>;
 
   // Watchlist (User-controlled & User-isolated)
   watchlist: WatchlistItem[];
   isWatched: (address: string) => boolean;
-  toggleWatchlist: (token: { address: string; name: string; symbol: string; logoUrl: string }) => void;
+  toggleWatchlist: (token: { address: string; name: string; symbol: string; logoUrl: string }) => Promise<void>;
 
   // Announcements
   announcements: Announcement[];
-  addAnnouncement: (titleEn: string, titleHa: string, contentEn: string, contentHa: string) => void;
+  addAnnouncement: (titleEn: string, titleHa: string, contentEn: string, contentHa: string) => Promise<void>;
 
-  // Leaderboard
+  // Global Leaderboard (Shared DB across all users)
   leaderboard: LeaderboardTrader[];
+  isRefreshingLeaderboard: boolean;
+  lastLeaderboardSyncAt: number | null;
+  refreshLeaderboard: (forceRefresh?: boolean) => Promise<void>;
 
   // Auth
-  signUp: (username: string, email: string, pass: string) => { success: boolean; error?: string };
-  signIn: (identifier: string, pass: string) => { success: boolean; error?: string };
-  signOut: () => void;
-  resetPassword: (email: string, newPass: string) => { success: boolean; error?: string };
+  signUp: (username: string, email: string, pass: string) => Promise<{ success: boolean; error?: string }>;
+  signIn: (identifier: string, pass: string) => Promise<{ success: boolean; error?: string }>;
+  signOut: () => Promise<void>;
+  resetPassword: (email: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
 
   // Modals
   authModalOpen: boolean;
@@ -146,14 +153,23 @@ interface AppContextType {
   removeToast: (id: string) => void;
 
   // Reset system
-  resetSimulator: () => void;
+  resetSimulator: () => Promise<void>;
 }
+
+const EMPTY_WALLET: DemoWallet = {
+  userId: '',
+  virtualSolBalance: 0,
+  initialSolBalance: 100.0,
+  totalDepositedSol: 0,
+  totalTradesCount: 0,
+};
 
 const AppContext = createContext<AppContextType | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUserState] = useState<User | null>(() => getCurrentUser());
-  const [wallet, setWallet] = useState<DemoWallet>(() => getWalletForUser(user?.id || ''));
+  const [user, setUserState] = useState<User | null>(null);
+  const [isAuthHydrating, setIsAuthHydrating] = useState<boolean>(true);
+  const [wallet, setWallet] = useState<DemoWallet>(EMPTY_WALLET);
   const [language, setLanguageState] = useState<Language>(() => {
     return (localStorage.getItem('dexondemo_lang') as Language) || 'en';
   });
@@ -213,10 +229,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'leaderboard'>('dashboard');
 
   const [selectedToken, setSelectedToken] = useState<TokenMarketData>(POPULAR_SOLANA_TOKENS[0]);
-  const [positions, setPositions] = useState<Position[]>(() => getPositionsForUser(user?.id || ''));
-  const [trades, setTrades] = useState<TradeOrder[]>(() => getTradesForUser(user?.id || ''));
-  const [watchlist, setWatchlist] = useState<WatchlistItem[]>(() => getWatchlistForUser(user?.id || ''));
-  const [announcements, setAnnouncements] = useState<Announcement[]>(() => getAnnouncements());
+  const [positions, setPositions] = useState<Position[]>([]);
+  const [trades, setTrades] = useState<TradeOrder[]>([]);
+  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>(() => getLocalAnnouncements());
+
+  // Global Leaderboard state (fetched from shared backend database)
+  const [leaderboard, setLeaderboard] = useState<LeaderboardTrader[]>([]);
+  const [isRefreshingLeaderboard, setIsRefreshingLeaderboard] = useState(false);
+  const [lastLeaderboardSyncAt, setLastLeaderboardSyncAt] = useState<number | null>(null);
 
   // Duplicate transaction lock & loading flag
   const [isProcessingTrade, setIsProcessingTrade] = useState(false);
@@ -243,7 +264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         volume24hUsd: t.volume24hUsd,
         change24h: t.priceChange24h,
         lastUpdated: now,
-        isStale: true, // Marked stale until verified fresh by live API
+        isStale: true,
       };
     });
     const cached = getCachedTokenPrices();
@@ -290,19 +311,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  // Sync user state changes cleanly
-  useEffect(() => {
-    if (user) {
-      setWallet(getWalletForUser(user.id));
-      setPositions(getPositionsForUser(user.id));
-      setTrades(getTradesForUser(user.id));
-      setWatchlist(getWatchlistForUser(user.id));
-    } else {
-      setPositions([]);
-      setTrades([]);
-      setWatchlist([]);
+  const applyServerUserPayload = useCallback((payload: {
+    user: User;
+    wallet: DemoWallet;
+    positions: Position[];
+    trades: TradeOrder[];
+    watchlist: WatchlistItem[];
+  }) => {
+    setUserState(payload.user);
+    setWallet(payload.wallet);
+    setPositions(payload.positions);
+    setTrades(payload.trades);
+    setWatchlist(payload.watchlist);
+  }, []);
+
+  // Global Leaderboard Fetcher
+  const isLeaderboardFetchingRef = useRef(false);
+  const refreshLeaderboard = useCallback(async (forceRefresh = false) => {
+    if (isLeaderboardFetchingRef.current) return;
+    isLeaderboardFetchingRef.current = true;
+    setIsRefreshingLeaderboard(true);
+    try {
+      const res = await apiGetGlobalLeaderboard(forceRefresh);
+      if (res.ok && res.data) {
+        setLeaderboard(res.data.traders || []);
+        setLastLeaderboardSyncAt(res.data.lastUpdated || Date.now());
+      }
+    } finally {
+      isLeaderboardFetchingRef.current = false;
+      setIsRefreshingLeaderboard(false);
     }
-  }, [user]);
+  }, []);
+
+  // Hydrate Session, Migrate Pre-Existing Legitimate Browser Data, & Load Announcements + Global Leaderboard
+  useEffect(() => {
+    let active = true;
+    const bootstrap = async () => {
+      try {
+        const migrated = await apiMigrateLocalIfNeeded();
+        if (active && migrated && migrated.user) {
+          applyServerUserPayload(migrated);
+        } else if (getSessionToken()) {
+          const meRes = await apiGetMe();
+          if (active) {
+            if (meRes.ok && meRes.data) {
+              applyServerUserPayload(meRes.data);
+            } else if (meRes.status === 401) {
+              setSessionToken(null);
+              setUserState(null);
+              setWallet(EMPTY_WALLET);
+              setPositions([]);
+              setTrades([]);
+              setWatchlist([]);
+            }
+          }
+        }
+
+        const [annRes] = await Promise.all([
+          apiGetAnnouncements(),
+          refreshLeaderboard(false),
+        ]);
+        if (active && annRes.ok && annRes.data?.announcements) {
+          setAnnouncements(annRes.data.announcements);
+        }
+      } finally {
+        if (active) setIsAuthHydrating(false);
+      }
+    };
+
+    bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [applyServerUserPayload, refreshLeaderboard]);
 
   // Keep refs of current tracked addresses for interval polling without resetting interval
   const trackedAddressesRef = useRef<string[]>([]);
@@ -339,7 +420,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const next: Record<string, TokenLivePrice> = { ...prev };
         let anyFailed = !batchResult.apiAvailable;
 
-        // First mark existing tracked items that didn't get a fresh price as stale (keeping last valid price)
         addressesToFetch.forEach(addr => {
           const fresh = batchResult.prices[addr] ||
             Object.entries(batchResult.prices).find(([k]) => k.toLowerCase() === addr.toLowerCase())?.[1];
@@ -367,7 +447,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         setMarketDataStale(true);
       }
-    } catch (err) {
+    } catch {
       setMarketDataStale(true);
       setTokenPrices(prev => {
         const next: Record<string, TokenLivePrice> = {};
@@ -382,18 +462,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Poll live prices on mount, on login, every 10 seconds, and on tab visibility focus
+  // Poll live market prices + global leaderboard every 10s and on focus/tab change
   useEffect(() => {
     refreshMarketPrices();
+    refreshLeaderboard(false);
+
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshMarketPrices();
+        refreshLeaderboard(false);
       }
     }, 10000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         refreshMarketPrices();
+        refreshLeaderboard(false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -402,7 +486,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshMarketPrices, user?.id]);
+  }, [refreshMarketPrices, refreshLeaderboard, user?.id]);
+
+  // Also refresh global leaderboard when user switches to Leaderboard tab
+  useEffect(() => {
+    if (activeTab === 'leaderboard') {
+      refreshLeaderboard(false);
+    }
+  }, [activeTab, refreshLeaderboard]);
 
   // Sync live market pricing onto selectedToken
   useEffect(() => {
@@ -487,7 +578,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
     setActiveTab('trade');
-    // Refresh live price immediately in background for this exact contract address
     await loadTokenByAddress(token.address);
   };
 
@@ -506,8 +596,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 350);
   };
 
-  // Buy Execution (Solana Simulator — never auto-adds to Watchlist)
-  const executeBuy = (
+  // Buy Execution (Server-backed SQLite + Live Price Cache — never auto-adds to Watchlist)
+  const executeBuy = async (
     token: TokenMarketData,
     amount: number,
     slippagePercent: number,
@@ -534,8 +624,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const activeCurr = inputCurrency || currency;
       const solAmount = activeCurr === 'USDT' ? (amount / solUsdtPrice) : amount;
-
-      const priorityFee = 0.0005; // Simulated Solana fee
+      const priorityFee = 0.0005;
       const totalDeduction = solAmount + priorityFee;
 
       if (wallet.virtualSolBalance < totalDeduction) {
@@ -543,110 +632,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: t('insufficientSol') };
       }
 
-      // Apply simulated slippage
-      const effectivePriceSol = token.priceSol * (1 + (slippagePercent / 100) * 0.5);
-      const tokensReceived = solAmount / effectivePriceSol;
+      const res = await apiExecuteBuy({
+        token,
+        solAmount,
+        slippagePercent,
+        tpConfig,
+        slConfig,
+        solUsdPrice: solUsdtPrice,
+      });
 
-      // Deduct SOL
-      const updatedWallet: DemoWallet = {
-        ...wallet,
-        virtualSolBalance: Number((wallet.virtualSolBalance - totalDeduction).toFixed(5)),
-        totalTradesCount: wallet.totalTradesCount + 1,
-      };
-      setWallet(updatedWallet);
-      updateWalletForUser(updatedWallet);
-
-      const currentPositions = getPositionsForUser(user.id);
-      const existingOpenIndex = currentPositions.findIndex(
-        p => p.tokenAddress.toLowerCase() === token.address.toLowerCase() && p.status === 'open'
-      );
-
-      let updatedPositions: Position[];
-      if (existingOpenIndex !== -1) {
-        // Merge multiple buys of same token: calculate exact weighted average entry price
-        // Remaining Cost Basis increases by solAmount; entryPrice = totalRemainingCostBasis / totalTokensHeld
-        const existing = currentPositions[existingOpenIndex];
-        const newTotalTokens = existing.amountTokens + tokensReceived;
-        const newTotalInvestedSol = existing.totalSolInvested + solAmount;
-        const weightedAvgEntrySol = newTotalInvestedSol / newTotalTokens;
-        const weightedAvgEntryUsd = weightedAvgEntrySol * solUsdtPrice;
-
-        const mergedPos: Position = {
-          ...existing,
-          amountTokens: newTotalTokens,
-          totalTokensBought: (existing.totalTokensBought ?? existing.amountTokens) + tokensReceived,
-          totalSolInvested: newTotalInvestedSol,
-          entryPriceSol: weightedAvgEntrySol,
-          entryPriceUsd: weightedAvgEntryUsd,
-          lastPriceUpdatedAt: Date.now(),
-          tpEnabled: tpConfig.enabled ? true : existing.tpEnabled,
-          tpType: tpConfig.enabled ? tpConfig.type : existing.tpType,
-          tpValue: tpConfig.enabled ? tpConfig.value : existing.tpValue,
-          tpTriggerPriceSol: tpConfig.enabled ? tpConfig.triggerPriceSol : existing.tpTriggerPriceSol,
-          slEnabled: slConfig.enabled ? true : existing.slEnabled,
-          slType: slConfig.enabled ? slConfig.type : existing.slType,
-          slValue: slConfig.enabled ? slConfig.value : existing.slValue,
-          slTriggerPriceSol: slConfig.enabled ? slConfig.triggerPriceSol : existing.slTriggerPriceSol,
-        };
-
-        updatedPositions = [...currentPositions];
-        updatedPositions[existingOpenIndex] = mergedPos;
-      } else {
-        // Create new Position preserving exact contract address & entry market cap
-        const newPosition: Position = {
-          id: 'pos_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-          userId: user.id,
-          tokenAddress: token.address,
-          tokenSymbol: token.symbol,
-          tokenName: token.name,
-          tokenLogo: token.logoUrl,
-          amountTokens: tokensReceived,
-          totalTokensBought: tokensReceived,
-          entryPriceSol: effectivePriceSol,
-          entryPriceUsd: effectivePriceSol * solUsdtPrice,
-          entryMarketCapUsd: token.marketCapUsd || 0,
-          totalSolInvested: solAmount,
-          entryTimestamp: Date.now(),
-          lastPriceUpdatedAt: Date.now(),
-          tpEnabled: tpConfig.enabled,
-          tpType: tpConfig.type,
-          tpValue: tpConfig.value,
-          tpTriggerPriceSol: tpConfig.triggerPriceSol,
-          slEnabled: slConfig.enabled,
-          slType: slConfig.type,
-          slValue: slConfig.value,
-          slTriggerPriceSol: slConfig.triggerPriceSol,
-          status: 'open',
-          realizedPnlSol: 0,
-        };
-        updatedPositions = [newPosition, ...currentPositions];
+      if (!res.ok || !res.data) {
+        const msg = res.error || 'Failed to execute simulated buy.';
+        addToast('error', 'Buy Failed', msg);
+        return { success: false, error: msg };
       }
 
-      setPositions(updatedPositions);
-      savePositionsForUser(user.id, updatedPositions);
+      applyServerUserPayload(res.data);
 
-      // Record Trade Order
-      const order: TradeOrder = {
-        id: 'trade_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5),
-        userId: user.id,
-        type: 'buy',
-        tokenAddress: token.address,
-        tokenSymbol: token.symbol,
-        tokenName: token.name,
-        tokenLogo: token.logoUrl,
-        solAmount,
-        tokenAmount: tokensReceived,
-        priceSol: effectivePriceSol,
-        priceUsd: effectivePriceSol * solUsdtPrice,
-        slippagePercent,
-        feeSol: priorityFee,
-        timestamp: Date.now(),
-        triggerReason: 'manual',
-      };
-      addTradeOrder(order);
-      setTrades(prev => [order, ...prev]);
-
-      // Ensure live price cache has an entry for this token immediately
       setTokenPrices(prev => {
         if (prev[token.address]) return prev;
         return {
@@ -669,16 +671,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tokenSymbol: token.symbol,
         tokenName: token.name,
         tradeType: 'BUY',
-        amountText: `${tokensReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${token.symbol} (${formattedCost})`,
+        amountText: `${res.data.tokensReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${token.symbol} (${formattedCost})`,
       });
+
+      // Immediately refresh global leaderboard so user's ranking updates across DB
+      refreshLeaderboard(false);
       return { success: true };
     } finally {
       releaseTradeLock();
     }
   };
 
-  // Sell Execution (never auto-adds to Watchlist)
-  const executeSell = (
+  // Sell Execution (Server-backed SQLite — never auto-adds to Watchlist)
+  const executeSell = async (
     positionId: string,
     sellPercent: number,
     slippagePercent: number,
@@ -699,91 +704,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const fraction = Math.min(100, Math.max(1, sellPercent)) / 100;
-      const tokensToSell = pos.amountTokens * fraction;
       const currentPriceInfo = getTokenPrice(pos.tokenAddress);
       const currentPriceSol = currentPriceInfo?.priceSol ?? pos.entryPriceSol;
 
-      // Apply slippage to sell
-      const effectiveSellPriceSol = currentPriceSol * (1 - (slippagePercent / 100) * 0.5);
-      const solReturned = tokensToSell * effectiveSellPriceSol;
-      const priorityFee = 0.0005;
-      const netSol = Math.max(0, solReturned - priorityFee);
+      const res = await apiExecuteSell({
+        positionId,
+        sellPercent,
+        slippagePercent,
+        reason,
+        currentPriceSol,
+        solUsdPrice: solUsdtPrice,
+      });
 
-      // Calculate Realized PNL = Actual simulated sale proceeds - Cost Basis of Tokens Sold
-      const costBasisSol = pos.totalSolInvested * fraction;
-      const pnlSol = netSol - costBasisSol;
-      const pnlPercent = costBasisSol > 0 ? (pnlSol / costBasisSol) * 100 : 0;
-
-      // Credit SOL to demo wallet
-      const updatedWallet: DemoWallet = {
-        ...wallet,
-        virtualSolBalance: Number((wallet.virtualSolBalance + netSol).toFixed(5)),
-        totalTradesCount: wallet.totalTradesCount + 1,
-      };
-      setWallet(updatedWallet);
-      updateWalletForUser(updatedWallet);
-
-      // Update or close position (preserving original entry price & accumulating realized PNL)
-      let updatedPositions: Position[];
-      if (fraction >= 0.99) {
-        updatedPositions = positions.map(p => {
-          if (p.id === positionId) {
-            const cumulativeRealized = (p.realizedPnlSol || 0) + pnlSol;
-            return {
-              ...p,
-              status: 'closed' as const,
-              amountTokens: 0,
-              totalSolInvested: 0,
-              closePriceSol: effectiveSellPriceSol,
-              closeTimestamp: Date.now(),
-              closeReason: reason,
-              realizedPnlSol: cumulativeRealized,
-              realizedPnlPercent: pnlPercent,
-            };
-          }
-          return p;
-        });
-      } else {
-        updatedPositions = positions.map(p => {
-          if (p.id === positionId) {
-            return {
-              ...p,
-              amountTokens: p.amountTokens - tokensToSell,
-              totalSolInvested: p.totalSolInvested - costBasisSol,
-              realizedPnlSol: (p.realizedPnlSol || 0) + pnlSol,
-            };
-          }
-          return p;
-        });
+      if (!res.ok || !res.data) {
+        if (reason === 'manual') {
+          addToast('error', 'Sell Failed', res.error || 'Failed to execute simulated sell.');
+        }
+        return { success: false, error: res.error || 'Sell failed' };
       }
 
-      setPositions(updatedPositions);
-      savePositionsForUser(user.id, updatedPositions);
+      applyServerUserPayload(res.data);
 
-      // Trade History record
-      const order: TradeOrder = {
-        id: 'trade_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5),
-        userId: user.id,
-        type: 'sell',
-        tokenAddress: pos.tokenAddress,
-        tokenSymbol: pos.tokenSymbol,
-        tokenName: pos.tokenName,
-        tokenLogo: pos.tokenLogo,
-        solAmount: netSol,
-        tokenAmount: tokensToSell,
-        priceSol: effectiveSellPriceSol,
-        priceUsd: effectiveSellPriceSol * solUsdtPrice,
-        slippagePercent,
-        feeSol: priorityFee,
-        timestamp: Date.now(),
-        triggerReason: reason,
-        pnlSol,
-        pnlPercent,
-      };
-      addTradeOrder(order);
-      setTrades(prev => [order, ...prev]);
-
+      const { pnlSol, pnlPercent, tokensToSell, netSol } = res.data;
       if (reason === 'take_profit') {
         confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
         addToast('tp', 'Take Profit Triggered!', `Auto-sold ${pos.tokenSymbol} for ${formatCurrency(pnlSol, { showSign: true })} (+${pnlPercent.toFixed(1)}%)`);
@@ -798,6 +740,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
+      // Immediately refresh global leaderboard after completed trade
+      refreshLeaderboard(false);
       return { success: true };
     } finally {
       if (reason === 'manual') {
@@ -807,31 +751,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Update TP/SL settings for an open position
-  const updatePositionTpSl = (
+  const updatePositionTpSl = async (
     positionId: string,
     tpConfig: { enabled: boolean; type: TpSlType; value: number; triggerPriceSol: number },
     slConfig: { enabled: boolean; type: TpSlType; value: number; triggerPriceSol: number }
   ) => {
     if (!user) return;
-    const updated = positions.map(p => {
-      if (p.id === positionId) {
-        return {
-          ...p,
-          tpEnabled: tpConfig.enabled,
-          tpType: tpConfig.type,
-          tpValue: tpConfig.value,
-          tpTriggerPriceSol: tpConfig.triggerPriceSol,
-          slEnabled: slConfig.enabled,
-          slType: slConfig.type,
-          slValue: slConfig.value,
-          slTriggerPriceSol: slConfig.triggerPriceSol,
-        };
-      }
-      return p;
-    });
-    setPositions(updated);
-    savePositionsForUser(user.id, updated);
-    addToast('info', 'TP/SL Updated', 'Automated targets successfully configured.');
+    const res = await apiUpdateTpSl(positionId, tpConfig, slConfig);
+    if (res.ok && res.data) {
+      applyServerUserPayload(res.data);
+      addToast('info', 'TP/SL Updated', 'Automated targets successfully configured.');
+    } else {
+      addToast('error', 'Update Failed', res.error || 'Could not save TP/SL targets.');
+    }
   };
 
   // Automated TP/SL Monitoring Engine
@@ -844,7 +776,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     openPositions.forEach(pos => {
       if (autoClosingRef.current.has(pos.id)) return;
       const priceInfo = getTokenPrice(pos.tokenAddress);
-      if (!priceInfo || priceInfo.isStale) return; // Never auto-close on stale/unavailable price
+      if (!priceInfo || priceInfo.isStale) return;
       const currentPriceSol = priceInfo.priceSol;
 
       if (pos.tpEnabled && pos.tpTriggerPriceSol > 0 && currentPriceSol >= pos.tpTriggerPriceSol) {
@@ -869,7 +801,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let totalInvested = 0;
     let totalUnrealized = 0;
 
-    // Unrealized PNL = Current Position Value - Remaining Position Cost Basis (OPEN positions only)
     openPositions.forEach(p => {
       totalInvested += p.totalSolInvested;
       const currentPrice = getTokenPrice(p.tokenAddress)?.priceSol ?? p.entryPriceSol;
@@ -878,7 +809,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       totalUnrealized += pnl;
     });
 
-    // Realized PNL = Sum of (Actual simulated sale proceeds - Cost Basis of Tokens Sold)
     const sellTrades = trades.filter(tr => tr.type === 'sell');
     let totalRealized = 0;
     if (sellTrades.length > 0) {
@@ -901,15 +831,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [positions, trades, tokenPrices, wallet.initialSolBalance, getTokenPrice]);
 
   // Faucet
-  const claimFaucet = () => {
-    const updatedWallet: DemoWallet = {
-      ...wallet,
-      virtualSolBalance: Number((wallet.virtualSolBalance + 20).toFixed(4)),
-      totalDepositedSol: wallet.totalDepositedSol + 20,
-    };
-    setWallet(updatedWallet);
-    updateWalletForUser(updatedWallet);
-    addToast('success', t('faucetButton'), t('faucetSuccess'));
+  const claimFaucet = async () => {
+    if (!user) return;
+    const res = await apiClaimFaucet();
+    if (res.ok && res.data) {
+      applyServerUserPayload(res.data);
+      addToast('success', t('faucetButton'), t('faucetSuccess'));
+    } else {
+      addToast('error', 'Faucet Error', res.error || 'Could not claim demo SOL.');
+    }
   };
 
   // Watchlist: Strictly User-Controlled & User-Isolated
@@ -918,162 +848,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [watchlist]
   );
 
-  const toggleWatchlist = (token: { address: string; name: string; symbol: string; logoUrl: string }) => {
+  const toggleWatchlist = async (token: { address: string; name: string; symbol: string; logoUrl: string }) => {
     if (!user) return;
-    const { items, action } = toggleWatchlistToken(user.id, token);
-    setWatchlist(items);
-    if (action === 'added') {
-      refreshMarketPrices([token.address]);
-      addToast('success', t('addToWatchlist'), `$${token.symbol} ${t('addedToWatchlist')}.`);
-    } else {
-      addToast('info', t('removeFromWatchlist'), `$${token.symbol} ${t('removedFromWatchlist')}.`);
+    const res = await apiToggleWatchlist(token);
+    if (res.ok && res.data) {
+      setWatchlist(res.data.items);
+      if (res.data.action === 'added') {
+        refreshMarketPrices([token.address]);
+        addToast('success', t('addToWatchlist'), `$${token.symbol} ${t('addedToWatchlist')}.`);
+      } else {
+        addToast('info', t('removeFromWatchlist'), `$${token.symbol} ${t('removedFromWatchlist')}.`);
+      }
     }
   };
 
   // Announcements
-  const addAnnouncement = (titleEn: string, titleHa: string, contentEn: string, contentHa: string) => {
-    const ann: Announcement = {
-      id: 'ann_' + Date.now(),
-      title: titleEn,
-      titleHa,
-      content: contentEn,
-      contentHa,
-      date: new Date().toISOString().split('T')[0],
-      category: 'announcement',
-    };
-    persistAnnouncement(ann);
-    setAnnouncements(prev => [ann, ...prev]);
-    addToast('success', 'Announcement Published', titleEn);
+  const addAnnouncement = async (titleEn: string, titleHa: string, contentEn: string, contentHa: string) => {
+    const res = await apiAddAnnouncement({ titleEn, titleHa, contentEn, contentHa });
+    if (res.ok && res.data?.announcement) {
+      setAnnouncements(prev => [res.data!.announcement, ...prev]);
+      addToast('success', 'Announcement Published', titleEn);
+    } else {
+      addToast('error', 'Failed', res.error || 'Could not publish announcement.');
+    }
   };
 
-  // Real Database Leaderboard: strictly calculated from actual verified database trades
-  const leaderboard = useMemo(() => {
-    return getRealDatabaseLeaderboard(user?.id, tokenPrices);
-  }, [user?.id, tokenPrices, trades, positions]);
-
-  // Auth Functions
-  const signUp = (username: string, email: string, pass: string) => {
-    const users = getAllUsers();
-    const cleanUser = username.trim();
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (users.some(u => u.username.toLowerCase() === cleanUser.toLowerCase())) {
-      return { success: false, error: 'Username is already taken. Please choose another.' };
+  // Auth Functions (Server-backed SQLite)
+  const signUp = async (username: string, email: string, pass: string) => {
+    const res = await apiSignUp(username, email, pass);
+    if (!res.ok || !res.data) {
+      return { success: false, error: res.error || 'Registration failed.' };
     }
-    if (users.some(u => u.email.toLowerCase() === cleanEmail)) {
-      return { success: false, error: 'An account with this email already exists.' };
-    }
-
-    const newUser: User = {
-      id: 'user_' + Date.now(),
-      username: cleanUser,
-      email: cleanEmail,
-      passwordHash: hashPassword(pass),
-      referralCode: generateReferralCode(cleanUser),
-      createdAt: Date.now(),
-      isAdmin: false,
-    };
-
-    users.push(newUser);
-    localStorage.setItem('dexondemo_users_v2', JSON.stringify(users));
-    persistCurrentUser(newUser);
-    setUserState(newUser);
-
-    // Initial 100 Virtual SOL with 0 trades, 0 positions, empty watchlist
-    const initialWallet: DemoWallet = {
-      userId: newUser.id,
-      virtualSolBalance: 100.0,
-      initialSolBalance: 100.0,
-      totalDepositedSol: 0,
-      totalTradesCount: 0,
-    };
-    updateWalletForUser(initialWallet);
-    setWallet(initialWallet);
-    setPositions([]);
-    setTrades([]);
-    setWatchlist([]);
+    setSessionToken(res.data.token);
+    applyServerUserPayload(res.data);
     setActiveTab('dashboard');
-
     addToast('success', t('authSuccess'), t('initialSolGift'));
     setAuthModalOpen(false);
+    refreshLeaderboard(false);
     return { success: true };
   };
 
-  const signIn = (identifier: string, pass: string) => {
-    const users = getAllUsers();
-    const clean = identifier.trim().toLowerCase();
-    const matched = users.find(u =>
-      (u.username.toLowerCase() === clean || u.email.toLowerCase() === clean) &&
-      u.passwordHash === hashPassword(pass)
-    );
-
-    if (!matched) {
-      return { success: false, error: t('authErrorInvalid') };
+  const signIn = async (identifier: string, pass: string) => {
+    const res = await apiLogin(identifier, pass);
+    if (!res.ok || !res.data) {
+      return { success: false, error: res.error || t('authErrorInvalid') };
     }
-
-    persistCurrentUser(matched);
-    setUserState(matched);
+    setSessionToken(res.data.token);
+    applyServerUserPayload(res.data);
     setActiveTab('dashboard');
-    addToast('success', t('authSuccess'), `Logged in as ${matched.username}`);
+    addToast('success', t('authSuccess'), `Logged in as ${res.data.user.username}`);
     setAuthModalOpen(false);
+    refreshLeaderboard(false);
     return { success: true };
   };
 
-  const signOut = () => {
-    persistCurrentUser(null);
+  const signOut = async () => {
+    await apiLogout();
+    setSessionToken(null);
     setUserState(null);
-    setWallet({
-      userId: '',
-      virtualSolBalance: 0,
-      initialSolBalance: 100.0,
-      totalDepositedSol: 0,
-      totalTradesCount: 0,
-    });
+    setWallet(EMPTY_WALLET);
     setPositions([]);
     setTrades([]);
     setWatchlist([]);
     setActiveTab('dashboard');
     addToast('info', 'Logged Out', 'You have been logged out.');
+    refreshLeaderboard(false);
   };
 
-  const resetPassword = (email: string, newPass: string) => {
-    const users = getAllUsers();
-    const cleanEmail = email.trim().toLowerCase();
-    const userIndex = users.findIndex(u => u.email.toLowerCase() === cleanEmail);
-
-    if (userIndex === -1) {
-      return { success: false, error: 'No account registered with this email.' };
+  const resetPassword = async (email: string, newPass: string) => {
+    const res = await apiResetPassword(email, newPass);
+    if (!res.ok) {
+      return { success: false, error: res.error || 'Password reset failed.' };
     }
-
-    users[userIndex].passwordHash = hashPassword(newPass);
-    localStorage.setItem('dexondemo_users_v2', JSON.stringify(users));
     addToast('success', 'Password Reset Successful', 'Please log in with your new password.');
     return { success: true };
   };
 
-  const resetSimulator = () => {
-    resetSystemData();
-    if (user) {
-      const resetW = {
-        userId: user.id,
-        virtualSolBalance: 100.0,
-        initialSolBalance: 100.0,
-        totalDepositedSol: 0,
-        totalTradesCount: 0,
-      };
-      updateWalletForUser(resetW);
-      setWallet(resetW);
+  const resetSimulator = async () => {
+    if (!user) return;
+    const res = await apiResetWallet();
+    if (res.ok && res.data) {
+      applyServerUserPayload(res.data);
+      addToast('info', 'Simulator Reset', 'Positions and balances have been reset to 100 SOL.');
+      refreshLeaderboard(false);
+    } else {
+      addToast('error', 'Reset Failed', res.error || 'Could not reset simulator.');
     }
-    setPositions([]);
-    setTrades([]);
-    setWatchlist([]);
-    addToast('info', 'Simulator Reset', 'Positions and balances have been reset to 100 SOL.');
   };
 
   return (
     <AppContext.Provider
       value={{
         user,
+        isAuthHydrating,
         wallet,
         language,
         setLanguage,
@@ -1108,6 +975,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         announcements,
         addAnnouncement,
         leaderboard,
+        isRefreshingLeaderboard,
+        lastLeaderboardSyncAt,
+        refreshLeaderboard,
         signUp,
         signIn,
         signOut,

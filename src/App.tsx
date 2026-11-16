@@ -26,12 +26,28 @@ import { LeaderboardView } from './views/LeaderboardView';
 const MainLayout: React.FC = () => {
   const {
     user,
+    isAuthHydrating,
     activeTab,
     pnlModalPosition,
     setPnlModalPosition,
     editTpSlPosition,
     setEditTpSlPosition,
   } = useApp();
+
+  if (isAuthHydrating) {
+    return (
+      <div className="min-h-screen bg-[#070B14] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <img
+            src="/app-icon.png"
+            alt="DEX ON DEMO"
+            className="w-12 h-12 rounded-2xl border border-emerald-500/40 animate-pulse"
+          />
+          <span className="text-xs font-mono text-cyan-400">DEX ON DEMO</span>
+        </div>
+      </div>
+    );
+  }
 
   // If unauthenticated: protect all views and route directly to AuthView
   if (!user) {

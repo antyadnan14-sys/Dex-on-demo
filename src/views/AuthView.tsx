@@ -34,69 +34,76 @@ export const AuthView: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setSuccessMsg(null);
+    setSubmitting(true);
 
-    if (mode === 'signup') {
-      const cleanUser = username.trim();
-      const cleanEmail = email.trim();
+    try {
+      if (mode === 'signup') {
+        const cleanUser = username.trim();
+        const cleanEmail = email.trim();
 
-      if (!cleanUser || !cleanEmail || !password) {
-        setError(language === 'ha' ? 'Duk bayanan ana bukatarsu.' : 'All fields are required.');
-        return;
-      }
-      if (cleanUser.length < 3) {
-        setError(language === 'ha' ? 'Sunan mai amfani dole ya kai a kalla haruffa 3.' : 'Username must be at least 3 characters.');
-        return;
-      }
-      if (!/^[a-zA-Z0-9_]+$/.test(cleanUser)) {
-        setError(language === 'ha' ? 'Sunan mai amfani dole ya kunshi haruffa, lambobi ko _ kawai.' : 'Username can only contain letters, numbers, and underscores.');
-        return;
-      }
-      if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
-        setError(language === 'ha' ? 'Shigar da ingantaccen adireshin email.' : 'Please enter a valid email address.');
-        return;
-      }
-      if (password.length < 6) {
-        setError(language === 'ha' ? 'Kalmar sirri dole ta kai a kalla haruffa 6.' : 'Password must be at least 6 characters.');
-        return;
-      }
+        if (!cleanUser || !cleanEmail || !password) {
+          setError(language === 'ha' ? 'Duk bayanan ana bukatarsu.' : 'All fields are required.');
+          return;
+        }
+        if (cleanUser.length < 3) {
+          setError(language === 'ha' ? 'Sunan mai amfani dole ya kai a kalla haruffa 3.' : 'Username must be at least 3 characters.');
+          return;
+        }
+        if (!/^[a-zA-Z0-9_]+$/.test(cleanUser)) {
+          setError(language === 'ha' ? 'Sunan mai amfani dole ya kunshi haruffa, lambobi ko _ kawai.' : 'Username can only contain letters, numbers, and underscores.');
+          return;
+        }
+        if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+          setError(language === 'ha' ? 'Shigar da ingantaccen adireshin email.' : 'Please enter a valid email address.');
+          return;
+        }
+        if (password.length < 6) {
+          setError(language === 'ha' ? 'Kalmar sirri dole ta kai a kalla haruffa 6.' : 'Password must be at least 6 characters.');
+          return;
+        }
 
-      const res = signUp(cleanUser, cleanEmail, password);
-      if (!res.success) {
-        setError(res.error || (language === 'ha' ? 'An kasa yin rajista.' : 'Registration failed.'));
+        const res = await signUp(cleanUser, cleanEmail, password);
+        if (!res.success) {
+          setError(res.error || (language === 'ha' ? 'An kasa yin rajista.' : 'Registration failed.'));
+        }
+      } else if (mode === 'login') {
+        const cleanId = username.trim();
+        if (!cleanId || !password) {
+          setError(language === 'ha' ? 'Da fatan a shigar da suna/email da kalmar sirri.' : 'Please enter your username or email and password.');
+          return;
+        }
+        const res = await signIn(cleanId, password);
+        if (!res.success) {
+          setError(res.error || (language === 'ha' ? 'Sunan mai amfani ko kalmar sirri ba daidai ba ne.' : 'Invalid username/email or password.'));
+        }
+      } else if (mode === 'forgot') {
+        const cleanEmail = email.trim();
+        if (!cleanEmail || !newPassword) {
+          setError(language === 'ha' ? 'Shigar da email da sabuwar kalmar sirri.' : 'Please enter your email and a new password.');
+          return;
+        }
+        if (newPassword.length < 6) {
+          setError(language === 'ha' ? 'Sabuwar kalmar sirri dole ta kai a kalla haruffa 6.' : 'New password must be at least 6 characters.');
+          return;
+        }
+        const res = await resetPassword(cleanEmail, newPassword);
+        if (!res.success) {
+          setError(res.error || (language === 'ha' ? 'An kasa sabunta kalmar sirri.' : 'Password reset failed.'));
+        } else {
+          setSuccessMsg(language === 'ha' ? 'An yi nasarar sabunta kalmar sirri! Da fatan a shiga.' : 'Password updated! Please log in with your new password.');
+          setMode('login');
+          setPassword('');
+        }
       }
-    } else if (mode === 'login') {
-      const cleanId = username.trim();
-      if (!cleanId || !password) {
-        setError(language === 'ha' ? 'Da fatan a shigar da suna/email da kalmar sirri.' : 'Please enter your username or email and password.');
-        return;
-      }
-      const res = signIn(cleanId, password);
-      if (!res.success) {
-        setError(res.error || (language === 'ha' ? 'Sunan mai amfani ko kalmar sirri ba daidai ba ne.' : 'Invalid username/email or password.'));
-      }
-    } else if (mode === 'forgot') {
-      const cleanEmail = email.trim();
-      if (!cleanEmail || !newPassword) {
-        setError(language === 'ha' ? 'Shigar da email da sabuwar kalmar sirri.' : 'Please enter your email and a new password.');
-        return;
-      }
-      if (newPassword.length < 6) {
-        setError(language === 'ha' ? 'Sabuwar kalmar sirri dole ta kai a kalla haruffa 6.' : 'New password must be at least 6 characters.');
-        return;
-      }
-      const res = resetPassword(cleanEmail, newPassword);
-      if (!res.success) {
-        setError(res.error || (language === 'ha' ? 'An kasa sabunta kalmar sirri.' : 'Password reset failed.'));
-      } else {
-        setSuccessMsg(language === 'ha' ? 'An yi nasarar sabunta kalmar sirri! Da fatan a shiga.' : 'Password updated! Please log in with your new password.');
-        setMode('login');
-        setPassword('');
-      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -409,7 +416,8 @@ export const AuthView: React.FC = () => {
               {/* Submit Button */}
               <button
                 type="submit"
-                className="w-full py-3.5 rounded-xl font-bold text-xs sm:text-sm text-slate-950 bg-gradient-to-r from-cyan-400 to-[#00FFA3] hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 min-h-[46px] mt-2 cursor-pointer"
+                disabled={submitting}
+                className="w-full py-3.5 rounded-xl font-bold text-xs sm:text-sm text-slate-950 bg-gradient-to-r from-cyan-400 to-[#00FFA3] hover:brightness-110 active:scale-[0.98] disabled:opacity-60 transition-all flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 min-h-[46px] mt-2 cursor-pointer"
               >
                 <span>
                   {mode === 'signup'

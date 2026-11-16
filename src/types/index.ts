@@ -160,6 +160,7 @@ export interface LeaderboardTrader {
   totalPnlSol: number;
   totalPnlPercent: number;
   winRatePercent: number;
+  completedTrades?: number;
   totalTrades: number;
   isCurrentUser?: boolean;
 }

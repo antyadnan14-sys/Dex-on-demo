@@ -3,34 +3,69 @@ import {
   Trophy,
   Medal,
   Award,
-  TrendingUp,
-  User,
-  Sparkles,
   ArrowRight,
-  Flame,
+  RefreshCw,
+  Globe,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const LeaderboardView: React.FC = () => {
-  const { leaderboard, user, totalPnlSol, totalPnlPercent, currency, formatCurrency, t, setActiveTab } = useApp();
+  const {
+    leaderboard,
+    isRefreshingLeaderboard,
+    refreshLeaderboard,
+    user,
+    currency,
+    formatCurrency,
+    t,
+    language,
+    setActiveTab,
+  } = useApp();
+
+  const currentUserEntry = leaderboard.find(tr => tr.isCurrentUser);
 
   return (
     <div className="space-y-4 pb-20">
-      
+
       {/* Header */}
-      <div>
-        <div className="flex items-center gap-2">
-          <Trophy className="w-5 h-5 text-amber-400" />
-          <h2 className="text-lg sm:text-xl font-bold text-white">
-            {t('leaderboardTitle')}
-          </h2>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
-            SIMULATED PNL · {currency}
-          </span>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Trophy className="w-5 h-5 text-amber-400" />
+            <h2 className="text-lg sm:text-xl font-bold text-white">
+              {t('leaderboardTitle')}
+            </h2>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
+              GLOBAL · {currency}
+            </span>
+          </div>
+          <p className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5">
+            <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>{t('leaderboardSub')}</span>
+          </p>
         </div>
-        <p className="text-xs text-slate-400 mt-0.5">
-          {t('leaderboardSub')}
-        </p>
+
+        <div className="flex items-center gap-2">
+          {currentUserEntry && (
+            <div className="px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-500/30 text-xs font-mono">
+              <span className="text-slate-400 mr-1.5">{t('yourRank')}:</span>
+              <span className="font-black text-cyan-300">
+                #{currentUserEntry.rank}
+              </span>
+              <span className="text-slate-500 ml-1">/ {leaderboard.length}</span>
+            </div>
+          )}
+
+          <button
+            onClick={() => refreshLeaderboard(true)}
+            disabled={isRefreshingLeaderboard}
+            title="Refresh Global Leaderboard"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D1527] border border-slate-800 hover:border-cyan-500/40 text-xs font-semibold text-slate-300 hover:text-cyan-300 transition-colors disabled:opacity-60 min-h-[34px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingLeaderboard ? 'animate-spin text-cyan-400' : ''}`} />
+            <span className="hidden sm:inline">{language === 'ha' ? 'Sabunta' : 'Refresh'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Content: Empty State vs Podium & Table */}
@@ -41,7 +76,7 @@ export const LeaderboardView: React.FC = () => {
           </div>
           <div>
             <h3 className="text-lg sm:text-xl font-bold text-white">
-              {t('noTradersYet')}
+              No traders yet.
             </h3>
             <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto mt-1">
               {t('noTradersSub')}
@@ -57,12 +92,31 @@ export const LeaderboardView: React.FC = () => {
         </div>
       ) : (
         <>
+          {/* Unranked authenticated user banner if user has 0 trades so far */}
+          {user && !currentUserEntry && (
+            <div className="p-3 rounded-xl bg-[#0D1527] border border-cyan-500/25 flex items-center justify-between gap-3">
+              <p className="text-xs text-slate-300">
+                {language === 'ha'
+                  ? 'Yi akalla ciniki daya na gwaji domin shiga jerin gwarzayen duniya.'
+                  : 'Complete a simulated trade to enter the global ranking alongside other traders.'}
+              </p>
+              <button
+                onClick={() => setActiveTab('trade')}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-xs font-bold hover:bg-cyan-500/25 shrink-0"
+              >
+                {t('navTrade')}
+              </button>
+            </div>
+          )}
+
           {/* Top 3 Podium (Visual Showcase) */}
           <div className="grid grid-cols-3 gap-2 sm:gap-3 pt-2">
-            {leaderboard.slice(0, 3).map((trader, idx) => {
+            {leaderboard.slice(0, 3).map(trader => {
               let rankColor = 'border-slate-800 text-slate-300';
               let crown = null;
               let heightClass = 'h-36 sm:h-44';
+              const isProfit = trader.totalPnlSol >= 0;
+              const completedCount = trader.completedTrades ?? 0;
 
               if (trader.rank === 1) {
                 rankColor = 'border-amber-400/50 bg-gradient-to-t from-amber-500/10 via-[#0D1527] to-[#14233C]';
@@ -79,7 +133,9 @@ export const LeaderboardView: React.FC = () => {
               return (
                 <div
                   key={trader.referralCode}
-                  className={`p-3 rounded-2xl border flex flex-col justify-between text-center relative ${rankColor} ${heightClass}`}
+                  className={`p-3 rounded-2xl border flex flex-col justify-between text-center relative ${rankColor} ${heightClass} ${
+                    trader.isCurrentUser ? 'ring-1 ring-cyan-400/60' : ''
+                  }`}
                 >
                   <div>
                     {crown}
@@ -88,15 +144,18 @@ export const LeaderboardView: React.FC = () => {
                     </span>
                     <p className="font-bold text-xs sm:text-sm text-white truncate px-1 mt-0.5">
                       {trader.username}
+                      {trader.isCurrentUser && (
+                        <span className="ml-1 text-[9px] text-cyan-400 font-mono">(YOU)</span>
+                      )}
                     </p>
                   </div>
 
                   <div className="font-mono mt-1">
-                    <span className="text-xs sm:text-sm font-black text-[#00FFA3] block">
-                      {formatCurrency(trader.totalPnlSol, { showSign: true, decimals: currency === 'USDT' ? 0 : 1 })}
+                    <span className={`text-xs sm:text-sm font-black block ${isProfit ? 'text-[#00FFA3]' : 'text-rose-400'}`}>
+                      {formatCurrency(trader.totalPnlSol, { showSign: true, decimals: currency === 'USDT' ? 0 : 2 })}
                     </span>
                     <span className="text-[10px] text-slate-400 block">
-                      {trader.winRatePercent}% Win
+                      {completedCount > 0 ? `${trader.winRatePercent}% Win` : 'Open Pos'}
                     </span>
                   </div>
                 </div>
@@ -104,7 +163,7 @@ export const LeaderboardView: React.FC = () => {
             })}
           </div>
 
-          {/* Full Leaderboard Table */}
+          {/* Full Global Leaderboard Table */}
           <div className="bg-[#0D1527] border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
             <div className="grid grid-cols-12 px-4 py-2.5 bg-[#0A0F1D] border-b border-slate-800 text-[11px] font-semibold text-slate-400 uppercase">
               <div className="col-span-2 sm:col-span-1">{t('rank')}</div>
@@ -117,6 +176,7 @@ export const LeaderboardView: React.FC = () => {
               {leaderboard.map(trader => {
                 const isUser = trader.isCurrentUser;
                 const isProfit = trader.totalPnlSol >= 0;
+                const completedCount = trader.completedTrades ?? 0;
 
                 return (
                   <div
@@ -163,20 +223,20 @@ export const LeaderboardView: React.FC = () => {
                     {/* PNL in Active Currency */}
                     <div className="col-span-2 sm:col-span-3 text-right font-mono">
                       <span className={`font-bold block ${isProfit ? 'text-[#00FFA3]' : 'text-rose-400'}`}>
-                        {formatCurrency(trader.totalPnlSol, { showSign: true, decimals: currency === 'USDT' ? 0 : 1 })}
+                        {formatCurrency(trader.totalPnlSol, { showSign: true, decimals: currency === 'USDT' ? 0 : 2 })}
                       </span>
                       <span className={`text-[10px] block ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {isProfit ? '+' : ''}{trader.totalPnlPercent.toFixed(0)}%
+                        {isProfit ? '+' : ''}{trader.totalPnlPercent.toFixed(1)}%
                       </span>
                     </div>
 
-                    {/* Win Rate */}
+                    {/* Win Rate & Completed / Total Trades */}
                     <div className="col-span-3 text-right font-mono">
                       <span className="text-white font-bold block">
-                        {trader.winRatePercent}%
+                        {completedCount > 0 ? `${trader.winRatePercent}%` : '—'}
                       </span>
                       <span className="text-[10px] text-slate-400 block">
-                        {trader.totalTrades} {t('totalTrades')}
+                        {completedCount} {language === 'ha' ? 'kammala' : 'completed'} · {trader.totalTrades} {t('totalTrades')}
                       </span>
                     </div>
                   </div>
