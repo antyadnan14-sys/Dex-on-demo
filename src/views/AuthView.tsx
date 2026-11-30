@@ -309,8 +309,8 @@ export const AuthView: React.FC = () => {
                   </div>
                   <p className="text-[10px] text-slate-400 mt-1">
                     {language === 'ha'
-                      ? 'Sunan da za a nuna a kan Leaderboard bayan ciniki'
-                      : 'Unique trader handle displayed on Leaderboard'}
+                      ? 'Sunan asusun cinikinka da bibiyar Market Cap'
+                      : 'Your unique DEX ON DEMO trader handle'}
                   </p>
                 </div>
               )}
@@ -490,8 +490,8 @@ export const AuthView: React.FC = () => {
             </div>
             <div className="p-2.5 rounded-xl bg-[#0D1527]/70 border border-slate-800/80">
               <Sparkles className="w-4 h-4 text-purple-400 mx-auto mb-1" />
-              <span className="text-[11px] font-bold text-white block">Real Traders</span>
-              <span className="text-[9px] text-slate-400 block">Clean Leaderboard</span>
+              <span className="text-[11px] font-bold text-white block">MC Alerts</span>
+              <span className="text-[9px] text-slate-400 block">Token Tracker</span>
             </div>
           </div>
 

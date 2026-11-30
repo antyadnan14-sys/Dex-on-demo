@@ -5,9 +5,11 @@ import {
   TradeOrder,
   WatchlistItem,
   Announcement,
-  LeaderboardTrader,
   TokenMarketData,
   TpSlType,
+  TrackerState,
+  TrackerLookupSnapshot,
+  AlertDirection,
 } from '../types';
 
 const SESSION_TOKEN_KEY = 'dexondemo_session_token_v2';
@@ -354,11 +356,94 @@ export async function apiAddAnnouncement(params: {
   });
 }
 
-export async function apiGetGlobalLeaderboard(forceRefresh = false) {
-  const qs = forceRefresh ? '?refresh=1' : '';
-  return apiRequest<{
-    traders: LeaderboardTrader[];
-    totalEligibleTraders: number;
-    lastUpdated: number;
-  }>(`/api/leaderboard${qs}`);
+export async function apiGetVapidPublicKey() {
+  return apiRequest<{ publicKey: string }>('/api/tracker/push/vapid-public-key');
+}
+
+export async function apiSubscribePush(subscription: PushSubscriptionJSON) {
+  return apiRequest<{ success: boolean; pushSubscriptionCount: number }>('/api/tracker/push/subscribe', {
+    method: 'POST',
+    body: { subscription },
+  });
+}
+
+export async function apiUnsubscribePush(endpoint?: string) {
+  return apiRequest<{ success: boolean; pushSubscriptionCount: number }>('/api/tracker/push/unsubscribe', {
+    method: 'POST',
+    body: { endpoint },
+  });
+}
+
+export async function apiSendTestPush() {
+  return apiRequest<TrackerState & { success: boolean; delivered: number; failed: number }>(
+    '/api/tracker/push/test',
+    { method: 'POST' }
+  );
+}
+
+export async function apiLookupTrackerToken(ca: string) {
+  return apiRequest<{ token: TrackerLookupSnapshot }>(
+    `/api/tracker/lookup?ca=${encodeURIComponent(ca.trim())}`
+  );
+}
+
+export async function apiGetTrackerState() {
+  return apiRequest<TrackerState>('/api/tracker/state');
+}
+
+export async function apiAddTrackedToken(tokenAddress: string) {
+  return apiRequest<TrackerState & { trackedTokenId: string }>('/api/tracker/tokens', {
+    method: 'POST',
+    body: { tokenAddress: tokenAddress.trim() },
+  });
+}
+
+export async function apiUpdateTrackedTokenPause(id: string, isPaused: boolean) {
+  return apiRequest<TrackerState>(`/api/tracker/tokens/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: { isPaused },
+  });
+}
+
+export async function apiRemoveTrackedToken(id: string) {
+  return apiRequest<TrackerState>(`/api/tracker/tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiRefreshTrackedTokens() {
+  return apiRequest<TrackerState>('/api/tracker/tokens/refresh', {
+    method: 'POST',
+  });
+}
+
+export async function apiCreateMarketCapAlert(params: {
+  trackedTokenId: string;
+  targetMarketCapUsd: number;
+  direction: AlertDirection;
+}) {
+  return apiRequest<TrackerState & { alertId: string; alreadyPassed: boolean }>('/api/tracker/alerts', {
+    method: 'POST',
+    body: params,
+  });
+}
+
+export async function apiUpdateMarketCapAlert(
+  id: string,
+  params: {
+    targetMarketCapUsd?: number;
+    direction?: AlertDirection;
+    action?: 'rearm' | 'pause' | 'resume';
+  }
+) {
+  return apiRequest<TrackerState>(`/api/tracker/alerts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: params,
+  });
+}
+
+export async function apiDeleteMarketCapAlert(id: string) {
+  return apiRequest<TrackerState>(`/api/tracker/alerts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }

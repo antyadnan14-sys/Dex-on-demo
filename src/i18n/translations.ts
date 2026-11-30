@@ -11,7 +11,7 @@ export const translations = {
     navPortfolio: 'Portfolio',
     navWatchlist: 'Watchlist',
     navSignals: 'Signals',
-    navLeaderboard: 'Leaderboard',
+    navTracker: 'Tracker',
 
     // Top Bar
     referral: 'Referral',
@@ -169,19 +169,23 @@ export const translations = {
     tokenBoughtSuccess: 'bought successfully.',
     tokenSoldSuccess: 'sold successfully.',
 
-    // Leaderboard
-    leaderboardTitle: 'Top Demo Traders',
-    leaderboardSub: 'Ranked by simulated PNL on Solana DEX pairs',
-    rank: 'Rank',
-    trader: 'Trader',
-    winRate: 'Win Rate',
-    totalTrades: 'Trades',
-    yourRank: 'Your Rank',
-    noTradersYet: 'No traders yet. Be the first!',
-    noTradersSub: 'Execute simulated trades to rank on the public Solana DEX leaderboard.',
-    startTradingBtn: 'Start Trading on DEX ON DEMO',
+    // Token Tracker & Alerts
+    trackerTitle: 'Token Tracker',
+    trackerSub: 'Track Solana Contract Addresses and receive automatic Market Cap push alerts',
+    trackerAddPlaceholder: 'Paste Solana Token Contract Address (CA)...',
+    trackerAddBtn: 'Track Token',
+    trackerTrackedTab: 'Tracked Tokens',
+    trackerAlertsTab: 'Alert Manager',
+    trackerNoTokens: 'No tokens tracked yet',
+    trackerNoTokensSub: 'Paste any Solana Contract Address above to monitor live Market Cap and configure push alerts.',
+    trackerAddAlert: 'Add Alert',
+    trackerManageAlerts: 'Manage Alerts',
+    trackerPauseTracking: 'Pause',
+    trackerResumeTracking: 'Resume',
+    trackerEnablePush: 'Enable Push Alerts',
+    trackerTestPush: 'Test Notification',
     authRequiredTitle: 'Sign In to DEX ON DEMO',
-    authRequiredSub: 'Trade Solana memecoins with 100 Virtual SOL. Access live DexScreener charts and automated TP/SL triggers.',
+    authRequiredSub: 'Trade Solana memecoins with 100 Virtual SOL. Access live DexScreener charts, Token Tracker, and automated TP/SL triggers.',
 
     // Referral
     referralTitle: 'Referral Dashboard',
@@ -239,7 +243,7 @@ export const translations = {
     navPortfolio: 'Asusun Zuba Jari',
     navWatchlist: 'Jerin Bibiya',
     navSignals: 'Alamomin Kasuwa',
-    navLeaderboard: 'Jerin Gwarzaye',
+    navTracker: 'Bibiya',
 
     // Top Bar
     referral: 'Gayyata',
@@ -397,17 +401,21 @@ export const translations = {
     tokenBoughtSuccess: 'an saya cikin nasara.',
     tokenSoldSuccess: 'an sayar cikin nasara.',
 
-    // Leaderboard
-    leaderboardTitle: 'Gwarzayen Yan Ciniki na Gwaji',
-    leaderboardSub: 'An jera su ne gwargwadon ribar da suka samu a Solana DEX',
-    rank: 'Matsayi',
-    trader: 'Dan Kasuwa',
-    winRate: 'Kason Nasara',
-    totalTrades: 'Yawan Ciniki',
-    yourRank: 'Matsayinka',
-    noTradersYet: 'Babu \'yan ciniki tukuna. Zama na farko!',
-    noTradersSub: 'Yi ciniki na gwaji domin bayyana a kan teburin \'yan ciniki na Solana DEX.',
-    startTradingBtn: 'Fara Ciniki a DEX ON DEMO',
+    // Token Tracker & Alerts
+    trackerTitle: 'Bibiya Token (Tracker)',
+    trackerSub: 'Saka adireshin Solana CA don bibiyar Market Cap da samun sanarwar push ta atomatik',
+    trackerAddPlaceholder: 'Manna adireshin Solana CA (Contract Address)...',
+    trackerAddBtn: 'Fara Bibiya',
+    trackerTrackedTab: 'Tokens da ake Bibiya',
+    trackerAlertsTab: 'Sarrafa Sanarwa',
+    trackerNoTokens: 'Babu token da ake bibiya tukuna',
+    trackerNoTokensSub: 'Manna kowanne adireshin Solana CA a sama don bibiyar Market Cap da saita sanarwa.',
+    trackerAddAlert: 'Saita Sanarwa',
+    trackerManageAlerts: 'Duba Sanarwa',
+    trackerPauseTracking: 'Dakata',
+    trackerResumeTracking: 'Ci gaba',
+    trackerEnablePush: 'Kunna Sanarwa',
+    trackerTestPush: 'Gwada Sanarwa',
     authRequiredTitle: 'Shiga DEX ON DEMO',
     authRequiredSub: 'Yi cinikin kudaden Solana da 100 Virtual SOL na gwaji.',
 

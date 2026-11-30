@@ -153,16 +153,111 @@ export interface Announcement {
   isPinned?: boolean;
 }
 
-export interface LeaderboardTrader {
-  rank: number;
-  username: string;
-  referralCode: string;
-  totalPnlSol: number;
-  totalPnlPercent: number;
-  winRatePercent: number;
-  completedTrades?: number;
-  totalTrades: number;
-  isCurrentUser?: boolean;
+export type MarketCapSource = 'marketCap' | 'fdv' | 'unavailable';
+export type AlertDirection = 'rises_to' | 'falls_to';
+export type AlertStatus = 'active' | 'triggered' | 'paused';
+export type TokenDataStatus = 'live' | 'delayed' | 'unavailable';
+
+export interface TrackerLookupSnapshot {
+  tokenAddress: string;
+  name: string;
+  symbol: string;
+  logoUrl: string;
+  priceUsd: number;
+  priceSol: number;
+  marketCapUsd: number;
+  fdvUsd: number;
+  marketCapSource: MarketCapSource;
+  liquidityUsd: number;
+  volume24hUsd: number;
+  priceChange24h: number;
+  fetchedAt: number;
+}
+
+export interface TrackedToken {
+  id: string;
+  userId: string;
+  tokenAddress: string;
+  tokenName: string;
+  tokenSymbol: string;
+  tokenLogo: string;
+  currentMarketCapUsd: number;
+  fdvUsd: number;
+  marketCapSource: MarketCapSource;
+  priceUsd: number;
+  priceSol: number;
+  liquidityUsd: number;
+  volume24hUsd: number;
+  priceChange24h: number;
+  isPaused: boolean;
+  dataStatus: TokenDataStatus;
+  lastMarketDataAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MarketCapAlert {
+  id: string;
+  userId: string;
+  trackedTokenId: string;
+  tokenAddress: string;
+  tokenName: string;
+  tokenSymbol: string;
+  targetMarketCapUsd: number;
+  direction: AlertDirection;
+  status: AlertStatus;
+  alreadyPassedAtCreation: boolean;
+  lastObservedMarketCapUsd: number | null;
+  triggeredMarketCapUsd: number | null;
+  triggeredAt: number | null;
+  notificationStatus: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TriggeredAlert {
+  id: string;
+  alertId: string;
+  userId: string;
+  trackedTokenId: string;
+  tokenAddress: string;
+  tokenName: string;
+  tokenSymbol: string;
+  targetMarketCapUsd: number;
+  direction: AlertDirection;
+  triggeredMarketCapUsd: number;
+  triggeredAt: number;
+  notificationStatus: string;
+  deliverySummary?: string;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  alertId?: string;
+  triggeredAlertId?: string;
+  tokenAddress: string;
+  tokenSymbol: string;
+  title: string;
+  body: string;
+  status: string;
+  httpStatus?: number;
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export interface TrackerMonitorConfig {
+  pollIntervalMs: number;
+  lastCycleAt: number | null;
+  lastCycleStatus: 'idle' | 'ok' | 'rate_limited' | 'error';
+}
+
+export interface TrackerState {
+  trackedTokens: TrackedToken[];
+  alerts: MarketCapAlert[];
+  triggeredAlerts: TriggeredAlert[];
+  deliveryLogs: NotificationDeliveryLog[];
+  pushSubscriptionCount: number;
+  monitorConfig: TrackerMonitorConfig;
 }
 
 export interface NotificationToast {

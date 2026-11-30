@@ -21,7 +21,7 @@ import { TradeView } from './views/TradeView';
 import { PortfolioView } from './views/PortfolioView';
 import { WatchlistView } from './views/WatchlistView';
 import { SignalsView } from './views/SignalsView';
-import { LeaderboardView } from './views/LeaderboardView';
+import { TokenTrackerView } from './views/TokenTrackerView';
 
 const MainLayout: React.FC = () => {
   const {
@@ -74,7 +74,7 @@ const MainLayout: React.FC = () => {
         {activeTab === 'portfolio' && <PortfolioView />}
         {activeTab === 'watchlist' && <WatchlistView />}
         {activeTab === 'signals' && <SignalsView />}
-        {activeTab === 'leaderboard' && <LeaderboardView />}
+        {activeTab === 'tracker' && <TokenTrackerView />}
       </main>
 
       {/* 4. Fixed Bottom Navigation for Mobile & Desktop */}

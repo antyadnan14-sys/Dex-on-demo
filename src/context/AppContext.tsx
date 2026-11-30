@@ -12,8 +12,14 @@ import {
   Language,
   Currency,
   NotificationToast,
-  LeaderboardTrader,
-  TpSlType
+  TpSlType,
+  TrackedToken,
+  MarketCapAlert,
+  TriggeredAlert,
+  NotificationDeliveryLog,
+  TrackerMonitorConfig,
+  TrackerLookupSnapshot,
+  AlertDirection,
 } from '../types';
 import { translations } from '../i18n/translations';
 import {
@@ -34,7 +40,6 @@ import {
   addAnnouncement as persistLocalAnnouncement,
   hashPassword,
   generateReferralCode,
-  getRealDatabaseLeaderboard,
   resetSystemData
 } from '../services/storage';
 import {
@@ -63,8 +68,32 @@ import {
   apiToggleWatchlist,
   apiGetAnnouncements,
   apiAddAnnouncement,
-  apiGetGlobalLeaderboard,
+  apiGetVapidPublicKey,
+  apiSubscribePush,
+  apiUnsubscribePush,
+  apiSendTestPush,
+  apiLookupTrackerToken,
+  apiGetTrackerState,
+  apiAddTrackedToken,
+  apiUpdateTrackedTokenPause,
+  apiRemoveTrackedToken,
+  apiRefreshTrackedTokens,
+  apiCreateMarketCapAlert,
+  apiUpdateMarketCapAlert,
+  apiDeleteMarketCapAlert,
 } from '../services/api';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 interface AppContextType {
   user: User | null;
@@ -79,8 +108,8 @@ interface AppContextType {
   toCurrentCurrency: (solAmount: number) => number;
   fromCurrentCurrency: (amount: number) => number;
   t: (key: keyof typeof translations.en) => string;
-  activeTab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'leaderboard';
-  setActiveTab: (tab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'leaderboard') => void;
+  activeTab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'tracker';
+  setActiveTab: (tab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'tracker') => void;
 
   // Selected token for Trade
   selectedToken: TokenMarketData;
@@ -133,11 +162,39 @@ interface AppContextType {
   announcements: Announcement[];
   addAnnouncement: (titleEn: string, titleHa: string, contentEn: string, contentHa: string) => Promise<void>;
 
-  // Global Leaderboard (Shared DB when backend active, real local DB fallback in static mode)
-  leaderboard: LeaderboardTrader[];
-  isRefreshingLeaderboard: boolean;
-  lastLeaderboardSyncAt: number | null;
-  refreshLeaderboard: (forceRefresh?: boolean) => Promise<void>;
+  // Token Tracker, Market Cap Alerts & Android Web Push
+  trackedTokens: TrackedToken[];
+  marketCapAlerts: MarketCapAlert[];
+  triggeredAlerts: TriggeredAlert[];
+  notificationLogs: NotificationDeliveryLog[];
+  pushSubscriptionCount: number;
+  trackerMonitorConfig: TrackerMonitorConfig;
+  isTrackerLoading: boolean;
+  isRefreshingTracker: boolean;
+  selectedTrackerCa: string | null;
+  setSelectedTrackerCa: (ca: string | null) => void;
+  refreshTrackerState: (forceMarketRefresh?: boolean) => Promise<void>;
+  lookupTrackerToken: (ca: string) => Promise<{ token?: TrackerLookupSnapshot; error?: string }>;
+  addTrackedToken: (ca: string) => Promise<{ success: boolean; trackedTokenId?: string; error?: string }>;
+  toggleTrackedTokenPause: (id: string, isPaused: boolean) => Promise<void>;
+  removeTrackedToken: (id: string) => Promise<void>;
+  createMarketCapAlert: (params: {
+    trackedTokenId: string;
+    targetMarketCapUsd: number;
+    direction: AlertDirection;
+  }) => Promise<{ success: boolean; alreadyPassed?: boolean; error?: string }>;
+  updateMarketCapAlert: (
+    id: string,
+    params: { targetMarketCapUsd?: number; direction?: AlertDirection; action?: 'rearm' | 'pause' | 'resume' }
+  ) => Promise<{ success: boolean; error?: string }>;
+  deleteMarketCapAlert: (id: string) => Promise<void>;
+  pushSupported: boolean;
+  pushPermission: NotificationPermission | 'unsupported';
+  isPushSubscribed: boolean;
+  isPushWorking: boolean;
+  enablePushNotifications: () => Promise<{ success: boolean; error?: string }>;
+  disablePushNotifications: () => Promise<void>;
+  sendTestPushNotification: () => Promise<{ success: boolean; error?: string }>;
 
   // Auth
   signUp: (username: string, email: string, pass: string) => Promise<{ success: boolean; error?: string }>;
@@ -251,7 +308,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currency, solUsdtPrice]);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'leaderboard'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'tracker'>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      if (tab === 'tracker' || tab === 'trade' || tab === 'portfolio' || tab === 'watchlist' || tab === 'signals' || tab === 'dashboard') {
+        return tab;
+      }
+    } catch {
+      // ignore URL error
+    }
+    return 'dashboard';
+  });
 
   const [selectedToken, setSelectedToken] = useState<TokenMarketData>(POPULAR_SOLANA_TOKENS[0]);
   const [positions, setPositions] = useState<Position[]>(() =>
@@ -265,10 +333,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [announcements, setAnnouncements] = useState<Announcement[]>(() => getLocalAnnouncements());
 
-  // Global Leaderboard state
-  const [leaderboard, setLeaderboard] = useState<LeaderboardTrader[]>([]);
-  const [isRefreshingLeaderboard, setIsRefreshingLeaderboard] = useState(false);
-  const [lastLeaderboardSyncAt, setLastLeaderboardSyncAt] = useState<number | null>(null);
+  // Token Tracker, Market Cap Alerts & Web Push state
+  const [trackedTokens, setTrackedTokens] = useState<TrackedToken[]>([]);
+  const [marketCapAlerts, setMarketCapAlerts] = useState<MarketCapAlert[]>([]);
+  const [triggeredAlerts, setTriggeredAlerts] = useState<TriggeredAlert[]>([]);
+  const [notificationLogs, setNotificationLogs] = useState<NotificationDeliveryLog[]>([]);
+  const [pushSubscriptionCount, setPushSubscriptionCount] = useState<number>(0);
+  const [trackerMonitorConfig, setTrackerMonitorConfig] = useState<TrackerMonitorConfig>({
+    pollIntervalMs: 15000,
+    lastCycleAt: null,
+    lastCycleStatus: 'idle',
+  });
+  const [isTrackerLoading, setIsTrackerLoading] = useState(false);
+  const [isRefreshingTracker, setIsRefreshingTracker] = useState(false);
+  const [selectedTrackerCa, setSelectedTrackerCa] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tok = params.get('token');
+      return tok ? tok.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+  const pushSupported =
+    typeof window !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window;
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+  const [isPushSubscribed, setIsPushSubscribed] = useState(false);
+  const [isPushWorking, setIsPushWorking] = useState(false);
 
   // Duplicate transaction lock & loading flag
   const [isProcessingTrade, setIsProcessingTrade] = useState(false);
@@ -366,43 +462,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     persistLocalCurrentUser(localUser);
   }, []);
 
-  // Refs for local leaderboard fallback without creating stale closures
-  const userIdRef = useRef<string | undefined>(user?.id);
-  const tokenPricesRef = useRef(tokenPrices);
-  useEffect(() => {
-    userIdRef.current = user?.id;
-  }, [user?.id]);
-  useEffect(() => {
-    tokenPricesRef.current = tokenPrices;
-  }, [tokenPrices]);
-
-  // Global Leaderboard Fetcher (Uses backend SQLite global ranking when active; local fallback on static hosts)
-  const isLeaderboardFetchingRef = useRef(false);
-  const refreshLeaderboard = useCallback(async (forceRefresh = false) => {
-    if (isLeaderboardFetchingRef.current) return;
-    isLeaderboardFetchingRef.current = true;
-    setIsRefreshingLeaderboard(true);
-    try {
-      const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
-      if (backendOk) {
-        const res = await apiGetGlobalLeaderboard(forceRefresh);
-        if (res.ok && res.data) {
-          setLeaderboard(res.data.traders || []);
-          setLastLeaderboardSyncAt(res.data.lastUpdated || Date.now());
-          return;
-        }
-      }
-      // Static / local fallback (preserves exact local traders, never invents fake rows)
-      const localRows = getRealDatabaseLeaderboard(userIdRef.current, tokenPricesRef.current);
-      setLeaderboard(localRows);
-      setLastLeaderboardSyncAt(Date.now());
-    } finally {
-      isLeaderboardFetchingRef.current = false;
-      setIsRefreshingLeaderboard(false);
+  const applyTrackerState = useCallback((state: {
+    trackedTokens: TrackedToken[];
+    alerts: MarketCapAlert[];
+    triggeredAlerts: TriggeredAlert[];
+    deliveryLogs: NotificationDeliveryLog[];
+    pushSubscriptionCount: number;
+    monitorConfig: TrackerMonitorConfig;
+  }) => {
+    setTrackedTokens(state.trackedTokens || []);
+    setMarketCapAlerts(state.alerts || []);
+    setTriggeredAlerts(state.triggeredAlerts || []);
+    setNotificationLogs(state.deliveryLogs || []);
+    setPushSubscriptionCount(Number(state.pushSubscriptionCount || 0));
+    if (state.monitorConfig) {
+      setTrackerMonitorConfig(state.monitorConfig);
     }
   }, []);
 
-  // Bootstrap Session, Migrate Pre-Existing Legitimate Browser Data, & Load Announcements + Leaderboard
+  const refreshTrackerState = useCallback(async (forceMarketRefresh = false) => {
+    if (!getSessionToken()) {
+      setTrackedTokens([]);
+      setMarketCapAlerts([]);
+      setTriggeredAlerts([]);
+      setNotificationLogs([]);
+      setPushSubscriptionCount(0);
+      return;
+    }
+    if (forceMarketRefresh) {
+      setIsRefreshingTracker(true);
+    } else {
+      setIsTrackerLoading(true);
+    }
+    try {
+      const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
+      if (!backendOk) return;
+      const res = forceMarketRefresh ? await apiRefreshTrackedTokens() : await apiGetTrackerState();
+      if (res.ok && res.data) {
+        applyTrackerState(res.data);
+      }
+    } finally {
+      setIsTrackerLoading(false);
+      setIsRefreshingTracker(false);
+    }
+  }, [applyTrackerState]);
+
+  const syncBrowserPushStatus = useCallback(async () => {
+    if (!pushSupported) {
+      setPushPermission('unsupported');
+      setIsPushSubscribed(false);
+      return;
+    }
+    setPushPermission(Notification.permission);
+    try {
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      const existingSub = await reg.pushManager.getSubscription();
+      setIsPushSubscribed(Boolean(existingSub));
+      if (existingSub && getSessionToken()) {
+        const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
+        if (backendOk) {
+          await apiSubscribePush(existingSub.toJSON());
+        }
+      }
+    } catch {
+      // Ignore registration warning if restricted in embedded iframe/non-HTTPS preview
+    }
+  }, [pushSupported]);
+
+  // Listen for Service Worker deep-link click events (when user taps a Market Cap notification)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'OPEN_TRACKED_TOKEN') {
+        setActiveTab('tracker');
+        if (typeof event.data.tokenAddress === 'string' && event.data.tokenAddress) {
+          setSelectedTrackerCa(event.data.tokenAddress);
+        }
+        refreshTrackerState(true);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [refreshTrackerState]);
+
+  // Bootstrap Session, Migrate Pre-Existing Legitimate Browser Data, & Load Announcements + Token Tracker
   useEffect(() => {
     let active = true;
     const bootstrap = async () => {
@@ -411,7 +556,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const localCurrent = getLocalCurrentUser();
 
         if (backendOk) {
-          // If local users exist and haven't migrated OR local user is logged in without a server token yet, sync safely
           const needsMigration = !getSessionToken() && Boolean(localCurrent);
           const migrated = await apiMigrateLocalIfNeeded({
             force: needsMigration,
@@ -426,10 +570,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (meRes.ok && meRes.data) {
                 applyServerUserPayload(meRes.data);
               } else if (meRes.status === 401 && !meRes.isMissingBackend) {
-                // Only clear expired/invalid server token; never erase local users/trades
                 setSessionToken(null);
                 if (localCurrent) {
-                  // Attempt recovery if local user exists
                   const recovered = await apiMigrateLocalIfNeeded({
                     force: true,
                     preferredCurrentUserId: localCurrent.id,
@@ -460,12 +602,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAnnouncements(annRes.data.announcements);
           }
         } else if (active && localCurrent) {
-          // Static / Vercel hosting mode: keep existing user logged in cleanly from localStorage
           hydrateFromLocalUser(localCurrent);
         }
 
         if (active) {
-          await refreshLeaderboard(false);
+          await syncBrowserPushStatus();
+          if (getSessionToken()) {
+            await refreshTrackerState(false);
+          }
         }
       } finally {
         if (active) setIsAuthHydrating(false);
@@ -476,14 +620,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [applyServerUserPayload, hydrateFromLocalUser, refreshLeaderboard]);
-
-  // Keep local leaderboard updated if in local/static mode when trades/prices change
-  useEffect(() => {
-    if (isBackendKnownAvailable() === false) {
-      setLeaderboard(getRealDatabaseLeaderboard(user?.id, tokenPrices));
-    }
-  }, [user?.id, tokenPrices, trades, positions]);
+  }, [applyServerUserPayload, hydrateFromLocalUser, refreshTrackerState, syncBrowserPushStatus]);
 
   // Keep refs of current tracked addresses for interval polling
   const trackedAddressesRef = useRef<string[]>([]);
@@ -561,21 +698,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Poll live market prices + global leaderboard every 10s and on focus
+  // Poll live market prices every 10s (and Token Tracker state when active)
   useEffect(() => {
     refreshMarketPrices();
 
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshMarketPrices();
-        refreshLeaderboard(false);
+        if (activeTab === 'tracker' && getSessionToken()) {
+          refreshTrackerState(false);
+        }
       }
     }, 10000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         refreshMarketPrices();
-        refreshLeaderboard(false);
+        if (getSessionToken()) {
+          refreshTrackerState(false);
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -584,14 +725,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshMarketPrices, refreshLeaderboard, user?.id]);
+  }, [refreshMarketPrices, refreshTrackerState, user?.id, activeTab]);
 
-  // Refresh global leaderboard when user switches to Leaderboard tab
+  // Load Token Tracker state when switching to Tracker tab or authenticating
   useEffect(() => {
-    if (activeTab === 'leaderboard') {
-      refreshLeaderboard(false);
+    if (user?.id && activeTab === 'tracker') {
+      refreshTrackerState(false);
     }
-  }, [activeTab, refreshLeaderboard]);
+  }, [activeTab, user?.id, refreshTrackerState]);
 
   // Sync live market pricing onto selectedToken
   useEffect(() => {
@@ -890,7 +1031,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             tradeType: 'BUY',
             amountText: `${res.data.tokensReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${token.symbol} (${formattedCost})`,
           });
-          refreshLeaderboard(false);
           return { success: true };
         }
         if (!res.isMissingBackend) {
@@ -901,9 +1041,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const localRes = executeBuyLocal(user, token, solAmount, slippagePercent, tpConfig, slConfig);
-      if (localRes.success) {
-        refreshLeaderboard(false);
-      }
       return localRes;
     } finally {
       releaseTradeLock();
@@ -1062,7 +1199,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               amountText: `${tokensToSell.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${pos.tokenSymbol} (${formatCurrency(netSol)})`,
             });
           }
-          refreshLeaderboard(false);
           return { success: true };
         }
         if (!res.isMissingBackend) {
@@ -1074,9 +1210,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const localRes = executeSellLocal(user, pos, sellPercent, slippagePercent, reason);
-      if (localRes.success) {
-        refreshLeaderboard(false);
-      }
       return localRes;
     } finally {
       if (reason === 'manual') {
@@ -1324,7 +1457,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveTab('dashboard');
     addToast('success', t('authSuccess'), t('initialSolGift'));
     setAuthModalOpen(false);
-    refreshLeaderboard(false);
     return { success: true };
   };
 
@@ -1343,7 +1475,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveTab('dashboard');
     addToast('success', t('authSuccess'), `Logged in as ${matched.username}`);
     setAuthModalOpen(false);
-    refreshLeaderboard(false);
     return { success: true };
   };
 
@@ -1358,7 +1489,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab('dashboard');
         addToast('success', t('authSuccess'), t('initialSolGift'));
         setAuthModalOpen(false);
-        refreshLeaderboard(false);
+        await syncBrowserPushStatus();
+        await refreshTrackerState(false);
         return { success: true };
       }
       if (!res.isMissingBackend) {
@@ -1379,11 +1511,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab('dashboard');
         addToast('success', t('authSuccess'), `Logged in as ${res.data.user.username}`);
         setAuthModalOpen(false);
-        refreshLeaderboard(false);
+        await syncBrowserPushStatus();
+        await refreshTrackerState(false);
         return { success: true };
       }
 
-      // If backend returned 401, check if user exists in localStorage from before server upgrade and migrate cleanly
       if (!res.isMissingBackend && res.status === 401) {
         const clean = identifier.trim().toLowerCase();
         const localUsers = getLocalAllUsers();
@@ -1403,7 +1535,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setActiveTab('dashboard');
             addToast('success', t('authSuccess'), `Logged in as ${migrated.user.username}`);
             setAuthModalOpen(false);
-            refreshLeaderboard(false);
+            await syncBrowserPushStatus();
+            await refreshTrackerState(false);
             return { success: true };
           }
           const retry = await apiLogin(identifier, pass);
@@ -1413,7 +1546,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setActiveTab('dashboard');
             addToast('success', t('authSuccess'), `Logged in as ${retry.data.user.username}`);
             setAuthModalOpen(false);
-            refreshLeaderboard(false);
+            await syncBrowserPushStatus();
+            await refreshTrackerState(false);
             return { success: true };
           }
         }
@@ -1440,9 +1574,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPositions([]);
     setTrades([]);
     setWatchlist([]);
+    setTrackedTokens([]);
+    setMarketCapAlerts([]);
+    setTriggeredAlerts([]);
+    setNotificationLogs([]);
+    setPushSubscriptionCount(0);
     setActiveTab('dashboard');
     addToast('info', 'Logged Out', 'You have been logged out.');
-    refreshLeaderboard(false);
   };
 
   const resetPassword = async (email: string, newPass: string) => {
@@ -1478,7 +1616,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (res.ok && res.data) {
         applyServerUserPayload(res.data);
         addToast('info', 'Simulator Reset', 'Positions and balances have been reset to 100 SOL.');
-        refreshLeaderboard(false);
         return;
       }
       if (!res.isMissingBackend) {
@@ -1509,6 +1646,211 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTrades([]);
     setWatchlist([]);
     addToast('info', 'Simulator Reset', 'Positions and balances have been reset to 100 SOL.');
+  };
+
+  // Token Tracker Actions
+  const lookupTrackerToken = async (ca: string) => {
+    const res = await apiLookupTrackerToken(ca);
+    if (res.ok && res.data?.token) {
+      return { token: res.data.token };
+    }
+    return { error: res.error || 'Could not fetch Solana token metadata.' };
+  };
+
+  const addTrackedToken = async (ca: string) => {
+    const res = await apiAddTrackedToken(ca);
+    if (res.ok && res.data) {
+      applyTrackerState(res.data);
+      const added = res.data.trackedTokens.find(tk => tk.id === res.data!.trackedTokenId);
+      addToast(
+        'success',
+        'Token Added to Tracker',
+        added ? `Monitoring ${added.tokenName} ($${added.tokenSymbol}) live Market Cap.` : 'Token tracked.'
+      );
+      return { success: true, trackedTokenId: res.data.trackedTokenId };
+    }
+    const errMsg = res.error || 'Failed to add token to tracker.';
+    addToast('error', 'Tracker Error', errMsg);
+    return { success: false, error: errMsg };
+  };
+
+  const toggleTrackedTokenPause = async (id: string, isPaused: boolean) => {
+    const res = await apiUpdateTrackedTokenPause(id, isPaused);
+    if (res.ok && res.data) {
+      applyTrackerState(res.data);
+      addToast('info', isPaused ? 'Tracking Paused' : 'Tracking Resumed', isPaused ? 'Alerts are paused for this token.' : 'Live Market Cap monitoring resumed.');
+    } else if (res.error) {
+      addToast('error', 'Update Failed', res.error);
+    }
+  };
+
+  const removeTrackedToken = async (id: string) => {
+    const res = await apiRemoveTrackedToken(id);
+    if (res.ok && res.data) {
+      applyTrackerState(res.data);
+      addToast('info', 'Token Removed', 'Token and its alerts removed from tracker.');
+    } else if (res.error) {
+      addToast('error', 'Remove Failed', res.error);
+    }
+  };
+
+  const createMarketCapAlert = async (params: {
+    trackedTokenId: string;
+    targetMarketCapUsd: number;
+    direction: AlertDirection;
+  }) => {
+    const res = await apiCreateMarketCapAlert(params);
+    if (res.ok && res.data) {
+      applyTrackerState(res.data);
+      if (res.data.alreadyPassed) {
+        addToast(
+          'info',
+          'Alert Armed (Already Passed)',
+          'Current Market Cap is already past this target. Notification will only fire if Market Cap crosses back and reaches it again.'
+        );
+      } else {
+        addToast('success', 'Market Cap Alert Created', 'You will receive a push notification when this target is crossed.');
+      }
+      return { success: true, alreadyPassed: res.data.alreadyPassed };
+    }
+    const errMsg = res.error || 'Failed to create alert.';
+    addToast('error', 'Alert Error', errMsg);
+    return { success: false, error: errMsg };
+  };
+
+  const updateMarketCapAlert = async (
+    id: string,
+    params: { targetMarketCapUsd?: number; direction?: AlertDirection; action?: 'rearm' | 'pause' | 'resume' }
+  ) => {
+    const res = await apiUpdateMarketCapAlert(id, params);
+    if (res.ok && res.data) {
+      applyTrackerState(res.data);
+      const label =
+        params.action === 'rearm'
+          ? 'Alert Re-armed'
+          : params.action === 'pause'
+          ? 'Alert Paused'
+          : params.action === 'resume'
+          ? 'Alert Resumed'
+          : 'Alert Updated';
+      addToast('info', label, 'Market Cap alert settings saved.');
+      return { success: true };
+    }
+    const errMsg = res.error || 'Failed to update alert.';
+    addToast('error', 'Update Failed', errMsg);
+    return { success: false, error: errMsg };
+  };
+
+  const deleteMarketCapAlert = async (id: string) => {
+    const res = await apiDeleteMarketCapAlert(id);
+    if (res.ok && res.data) {
+      applyTrackerState(res.data);
+      addToast('info', 'Alert Deleted', 'Market Cap alert removed.');
+    } else if (res.error) {
+      addToast('error', 'Delete Failed', res.error);
+    }
+  };
+
+  // Android / Browser Web Push Registration & Subscription
+  const enablePushNotifications = async (): Promise<{ success: boolean; error?: string }> => {
+    if (!pushSupported) {
+      const msg = 'Push notifications require Chrome/Edge/Android PWA on HTTPS or localhost.';
+      addToast('error', 'Push Unsupported', msg);
+      return { success: false, error: msg };
+    }
+    setIsPushWorking(true);
+    try {
+      const permission = await Notification.requestPermission();
+      setPushPermission(permission);
+      if (permission !== 'granted') {
+        const msg =
+          permission === 'denied'
+            ? 'Notification permission blocked. Enable notifications for DEX ON DEMO in your browser/Android site settings.'
+            : 'Notification permission was dismissed.';
+        addToast('error', 'Permission Needed', msg);
+        return { success: false, error: msg };
+      }
+
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      await navigator.serviceWorker.ready;
+
+      const keyRes = await apiGetVapidPublicKey();
+      if (!keyRes.ok || !keyRes.data?.publicKey) {
+        const msg = keyRes.error || 'Could not retrieve server push key.';
+        addToast('error', 'Push Setup Failed', msg);
+        return { success: false, error: msg };
+      }
+
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyRes.data.publicKey),
+        });
+      }
+
+      const subRes = await apiSubscribePush(sub.toJSON());
+      if (!subRes.ok || !subRes.data) {
+        const msg = subRes.error || 'Failed to register push device with backend.';
+        addToast('error', 'Push Registration Error', msg);
+        return { success: false, error: msg };
+      }
+
+      setIsPushSubscribed(true);
+      setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
+      addToast('success', 'Push Alerts Enabled 🚀', 'This device will receive automatic Market Cap alerts even in the background.');
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Could not enable Web Push on this browser/device.';
+      addToast('error', 'Push Activation Failed', msg);
+      return { success: false, error: msg };
+    } finally {
+      setIsPushWorking(false);
+    }
+  };
+
+  const disablePushNotifications = async () => {
+    setIsPushWorking(true);
+    try {
+      let endpoint: string | undefined;
+      if (pushSupported) {
+        const reg = await navigator.serviceWorker.getRegistration('/');
+        const sub = await reg?.pushManager.getSubscription();
+        if (sub) {
+          endpoint = sub.endpoint;
+          await sub.unsubscribe();
+        }
+      }
+      const res = await apiUnsubscribePush(endpoint);
+      setIsPushSubscribed(false);
+      if (res.ok && res.data) {
+        setPushSubscriptionCount(res.data.pushSubscriptionCount);
+      }
+      addToast('info', 'Push Disabled', 'This device has been unsubscribed from Market Cap push notifications.');
+    } finally {
+      setIsPushWorking(false);
+    }
+  };
+
+  const sendTestPushNotification = async (): Promise<{ success: boolean; error?: string }> => {
+    setIsPushWorking(true);
+    try {
+      const res = await apiSendTestPush();
+      if (res.ok && res.data) {
+        applyTrackerState(res.data);
+        if (res.data.success) {
+          addToast('success', 'Test Push Sent 🚀', 'Check your device notification shade!');
+          return { success: true };
+        }
+        addToast('error', 'Delivery Issue', 'Push endpoint rejected test delivery. Check delivery log below.');
+        return { success: false, error: 'Push endpoint failed to accept message.' };
+      }
+      const msg = res.error || 'Could not send test notification.';
+      addToast('error', 'Test Push Failed', msg);
+      return { success: false, error: msg };
+    } finally {
+      setIsPushWorking(false);
+    }
   };
 
   return (
@@ -1549,10 +1891,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleWatchlist,
         announcements,
         addAnnouncement,
-        leaderboard,
-        isRefreshingLeaderboard,
-        lastLeaderboardSyncAt,
-        refreshLeaderboard,
+        trackedTokens,
+        marketCapAlerts,
+        triggeredAlerts,
+        notificationLogs,
+        pushSubscriptionCount,
+        trackerMonitorConfig,
+        isTrackerLoading,
+        isRefreshingTracker,
+        selectedTrackerCa,
+        setSelectedTrackerCa,
+        refreshTrackerState,
+        lookupTrackerToken,
+        addTrackedToken,
+        toggleTrackedTokenPause,
+        removeTrackedToken,
+        createMarketCapAlert,
+        updateMarketCapAlert,
+        deleteMarketCapAlert,
+        pushSupported,
+        pushPermission,
+        isPushSubscribed,
+        isPushWorking,
+        enablePushNotifications,
+        disablePushNotifications,
+        sendTestPushNotification,
         signUp,
         signIn,
         signOut,

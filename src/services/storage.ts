@@ -1,4 +1,4 @@
-import { User, DemoWallet, Position, TradeOrder, Announcement, LeaderboardTrader, WatchlistItem, TokenLivePrice } from '../types';
+import { User, DemoWallet, Position, TradeOrder, Announcement, WatchlistItem, TokenLivePrice } from '../types';
 import { POPULAR_SOLANA_TOKENS } from './tokens';
 
 const STORAGE_KEYS = {
@@ -178,84 +178,6 @@ export function addTradeOrder(trade: TradeOrder): void {
   allTrades.unshift(trade);
   const cleanTrades = allTrades.filter(t => t.userId !== 'user_demo_guest');
   setStorageItem(STORAGE_KEYS.TRADES, cleanTrades.slice(0, 1000));
-}
-
-// =========================================================================
-// REAL USER LEADERBOARD: CALCULATED STRICTLY FROM REAL DATABASE TRADES
-// NO FAKE TRADERS. NO PLACEHOLDERS. NO INVENTED PROFITS.
-// =========================================================================
-export function getRealDatabaseLeaderboard(
-  currentUserId?: string,
-  tokenPrices?: Record<string, { priceSol: number }>
-): LeaderboardTrader[] {
-  const users = getAllUsers();
-  const allTrades = getStorageItem<TradeOrder[]>(STORAGE_KEYS.TRADES, []);
-  const allPositions = getStorageItem<Position[]>(STORAGE_KEYS.POSITIONS, []);
-
-  const eligibleTraders: LeaderboardTrader[] = [];
-
-  users.forEach(u => {
-    // Only real registered users
-    if (!u.id || u.id === 'user_demo_guest') return;
-
-    const userTrades = allTrades.filter(t => t.userId === u.id);
-    // Rule: Never count a new account as an active trader. Do not display users who have not completed any trades.
-    if (userTrades.length === 0) return;
-
-    const userPositions = allPositions.filter(p => p.userId === u.id);
-    const closedPositions = userPositions.filter(p => p.status === 'closed');
-    const openPositions = userPositions.filter(p => p.status === 'open');
-    const sellTrades = userTrades.filter(t => t.type === 'sell');
-
-    // Realized PNL from actual simulated sell proceeds minus cost basis of tokens sold
-    const realizedFromSells = sellTrades.reduce((sum, t) => sum + (t.pnlSol || 0), 0);
-    const realizedFromClosedPos = closedPositions.reduce((sum, p) => sum + (p.realizedPnlSol || 0), 0);
-    const realizedPnlSol = sellTrades.length > 0 ? realizedFromSells : realizedFromClosedPos;
-
-    // Unrealized PNL strictly from open positions (never closed)
-    let unrealizedPnlSol = 0;
-    openPositions.forEach(p => {
-      const livePrice =
-        tokenPrices?.[p.tokenAddress]?.priceSol ??
-        Object.entries(tokenPrices || {}).find(([k]) => k.toLowerCase() === p.tokenAddress.toLowerCase())?.[1]?.priceSol ??
-        p.entryPriceSol;
-      const curValue = p.amountTokens * livePrice;
-      unrealizedPnlSol += (curValue - p.totalSolInvested);
-    });
-
-    const totalPnlSol = realizedPnlSol + unrealizedPnlSol;
-    const initialSol = 100.0;
-    const totalPnlPercent = (totalPnlSol / initialSol) * 100;
-
-    // Win rate: strictly from completed simulated trades (sell orders only)
-    const completedTrades = sellTrades.length;
-    let winRatePercent = 0;
-    if (completedTrades > 0) {
-      const profitableSells = sellTrades.filter(t => (t.pnlSol || 0) > 0).length;
-      winRatePercent = Math.round((profitableSells / completedTrades) * 100);
-    }
-
-    eligibleTraders.push({
-      rank: 0,
-      username: u.username,
-      referralCode: u.referralCode,
-      totalPnlSol: Number(totalPnlSol.toFixed(4)),
-      totalPnlPercent: Number(totalPnlPercent.toFixed(2)),
-      winRatePercent,
-      completedTrades,
-      totalTrades: userTrades.length,
-      isCurrentUser: currentUserId === u.id,
-    });
-  });
-
-  // Sort descending by simulated PNL
-  eligibleTraders.sort((a, b) => b.totalPnlSol - a.totalPnlSol);
-
-  // Assign accurate rankings
-  return eligibleTraders.map((trader, idx) => ({
-    ...trader,
-    rank: idx + 1,
-  }));
 }
 
 // =========================================================================

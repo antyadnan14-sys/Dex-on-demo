@@ -5,14 +5,15 @@ import {
   PieChart,
   Star,
   Flame,
-  Trophy,
+  Radar,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const BottomNav: React.FC = () => {
-  const { activeTab, setActiveTab, t, positions } = useApp();
+  const { activeTab, setActiveTab, t, positions, marketCapAlerts } = useApp();
 
   const openPositionsCount = positions.filter(p => p.status === 'open').length;
+  const activeAlertsCount = marketCapAlerts.filter(a => a.status === 'active').length;
 
   const navItems = [
     {
@@ -42,9 +43,10 @@ export const BottomNav: React.FC = () => {
       icon: Flame,
     },
     {
-      id: 'leaderboard' as const,
-      label: t('navLeaderboard'),
-      icon: Trophy,
+      id: 'tracker' as const,
+      label: t('navTracker'),
+      icon: Radar,
+      badge: activeAlertsCount > 0 ? activeAlertsCount : undefined,
     },
   ];
 
