@@ -3,9 +3,9 @@ import { X, Lock, User as UserIcon, Mail, Sparkles, ArrowRight, KeyRound } from 
 import { useApp } from '../context/AppContext';
 
 export const AuthModal: React.FC = () => {
-  const { authModalOpen, setAuthModalOpen, signUp, signIn, resetPassword, t } = useApp();
-  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>('signup');
-  const [username, setUsername] = useState('');
+  const { authModalOpen, setAuthModalOpen, signUp, signIn, resetPassword, user, t } = useApp();
+  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>(() => (user ? 'login' : 'signup'));
+  const [username, setUsername] = useState(() => user?.username || '');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');

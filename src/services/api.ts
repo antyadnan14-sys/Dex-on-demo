@@ -15,34 +15,54 @@ import {
 const SESSION_TOKEN_KEY = 'dexondemo_session_token_v2';
 const MIGRATED_FLAG_KEY = 'dexondemo_migrated_to_server_v1';
 
-// Tracks whether an authentic Node/Express API backend is active on this host.
-// On static/Vercel deployments where /api/* returns static 404s, falls back gracefully to local persistence.
+// Tracks whether the Node/Express API backend was confirmed on this host.
+// Never permanently caches `false` so transient network/cold-start errors never lock out `/api/*`.
 let backendAvailableCache: boolean | null = null;
+let lastFailedProbeAt = 0;
 let backendProbePromise: Promise<boolean> | null = null;
 
 export function isBackendKnownAvailable(): boolean | null {
-  return backendAvailableCache;
+  if (backendAvailableCache === true) return true;
+  return null;
 }
 
-export async function probeBackendHealth(): Promise<boolean> {
-  if (backendAvailableCache !== null) return backendAvailableCache;
+export function resetBackendProbeCache(): void {
+  backendAvailableCache = null;
+  lastFailedProbeAt = 0;
+}
+
+export async function probeBackendHealth(force = false): Promise<boolean> {
+  if (!force && backendAvailableCache === true) return true;
+  if (!force && backendAvailableCache === false && Date.now() - lastFailedProbeAt < 3000) {
+    return false;
+  }
   if (backendProbePromise) return backendProbePromise;
 
   backendProbePromise = (async () => {
     try {
       const res = await fetch('/api/health', {
         method: 'GET',
+        cache: 'no-store',
         headers: { Accept: 'application/json' },
       });
       const hasApiHeader = res.headers.get('X-DexOnDemo-Api') === '1';
-      if (res.ok && hasApiHeader) {
+      let parsed: any = null;
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+      if (res.ok && (hasApiHeader || (parsed?.ok === true && parsed?.mode === 'sqlite'))) {
         backendAvailableCache = true;
+        lastFailedProbeAt = 0;
         return true;
       }
       backendAvailableCache = false;
+      lastFailedProbeAt = Date.now();
       return false;
     } catch {
       backendAvailableCache = false;
+      lastFailedProbeAt = Date.now();
       return false;
     } finally {
       backendProbePromise = null;
@@ -97,17 +117,9 @@ async function apiRequest<T>(
     includeAuth?: boolean;
   } = {}
 ): Promise<ApiResult<T>> {
-  if (backendAvailableCache === false) {
-    return {
-      ok: false,
-      status: 404,
-      isMissingBackend: true,
-      error: 'Local persistence mode active',
-    };
-  }
-
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
   };
   if (options.includeAuth !== false) {
     const token = getSessionToken();
@@ -119,10 +131,12 @@ async function apiRequest<T>(
   try {
     const res = await fetch(url, {
       method: options.method || 'GET',
+      cache: 'no-store',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
     const hasApiHeader = res.headers.get('X-DexOnDemo-Api') === '1';
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
     const text = await res.text();
     let parsed: any = undefined;
     try {
@@ -131,16 +145,23 @@ async function apiRequest<T>(
       parsed = undefined;
     }
 
-    if (hasApiHeader) {
+    const isJsonApiResponse =
+      hasApiHeader || (contentType.includes('application/json') && parsed !== undefined && typeof parsed === 'object');
+
+    if (isJsonApiResponse) {
       backendAvailableCache = true;
-    } else if (res.status === 404 || res.status === 405) {
-      // Static hosting (e.g. Vercel without serverless routes) returns 404/405 without X-DexOnDemo-Api header
+      lastFailedProbeAt = 0;
+    } else if (res.status === 404 || res.status === 405 || contentType.includes('text/html')) {
+      // Static hosting (e.g. Vercel without serverless routes) returns HTML or 404/405 without JSON API payload
       backendAvailableCache = false;
+      lastFailedProbeAt = Date.now();
       return {
         ok: false,
         status: res.status,
         isMissingBackend: true,
-        error: 'Static hosting fallback',
+        error: url.startsWith('/api/tracker')
+          ? 'Persistent backend server (/api/*) is unreachable on this host. Market Cap tracking and Web Push require running DEX ON DEMO with server.ts.'
+          : 'Backend API server is not reachable on this host.',
       };
     }
 
@@ -158,11 +179,13 @@ async function apiRequest<T>(
       data: parsed as T,
     };
   } catch (err: any) {
+    backendAvailableCache = false;
+    lastFailedProbeAt = Date.now();
     return {
       ok: false,
       status: 0,
       isMissingBackend: true,
-      error: err?.message || 'Network connection error',
+      error: err?.message || 'Unable to connect to the DEX ON DEMO backend server.',
     };
   }
 }
@@ -357,28 +380,39 @@ export async function apiAddAnnouncement(params: {
 }
 
 export async function apiGetVapidPublicKey() {
-  return apiRequest<{ publicKey: string }>('/api/tracker/push/vapid-public-key');
+  return apiRequest<{ publicKey: string; source?: 'env' | 'sqlite' }>('/api/tracker/push/vapid-public-key');
 }
 
 export async function apiSubscribePush(subscription: PushSubscriptionJSON) {
-  return apiRequest<{ success: boolean; pushSubscriptionCount: number }>('/api/tracker/push/subscribe', {
+  return apiRequest<{
+    success: boolean;
+    endpoint?: string;
+    pushSubscriptionCount: number;
+    activeEndpoints?: string[];
+  }>('/api/tracker/push/subscribe', {
     method: 'POST',
     body: { subscription },
   });
 }
 
 export async function apiUnsubscribePush(endpoint?: string) {
-  return apiRequest<{ success: boolean; pushSubscriptionCount: number }>('/api/tracker/push/unsubscribe', {
+  return apiRequest<{
+    success: boolean;
+    pushSubscriptionCount: number;
+    activeEndpoints?: string[];
+  }>('/api/tracker/push/unsubscribe', {
     method: 'POST',
     body: { endpoint },
   });
 }
 
-export async function apiSendTestPush() {
-  return apiRequest<TrackerState & { success: boolean; delivered: number; failed: number }>(
-    '/api/tracker/push/test',
-    { method: 'POST' }
-  );
+export async function apiSendTestPush(endpoint?: string) {
+  return apiRequest<
+    TrackerState & { success: boolean; delivered: number; failed: number; error?: string }
+  >('/api/tracker/push/test', {
+    method: 'POST',
+    body: endpoint ? { endpoint } : {},
+  });
 }
 
 export async function apiLookupTrackerToken(ca: string) {

@@ -249,6 +249,7 @@ export interface TrackerMonitorConfig {
   pollIntervalMs: number;
   lastCycleAt: number | null;
   lastCycleStatus: 'idle' | 'ok' | 'rate_limited' | 'error';
+  vapidSource?: 'env' | 'sqlite';
 }
 
 export interface TrackerState {
@@ -257,6 +258,7 @@ export interface TrackerState {
   triggeredAlerts: TriggeredAlert[];
   deliveryLogs: NotificationDeliveryLog[];
   pushSubscriptionCount: number;
+  activeEndpoints?: string[];
   monitorConfig: TrackerMonitorConfig;
 }
 

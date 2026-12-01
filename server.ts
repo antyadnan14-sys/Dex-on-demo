@@ -627,45 +627,51 @@ async function refreshServerPricesForAddresses(addresses: string[], force = fals
 // =========================================================================
 // VAPID WEB PUSH CONFIGURATION (SERVER-SIDE ONLY — PRIVATE KEY NEVER EXPOSED)
 // =========================================================================
-function initializeVapidKeys(): { publicKey: string; subject: string } {
+function initializeVapidKeys(): { publicKey: string; subject: string; source: 'env' | 'sqlite' } {
   const envPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
   const envPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
   const subject = (process.env.VAPID_SUBJECT || 'mailto:alerts@dexondemo.app').trim();
 
-  let publicKey = envPublic;
-  let privateKey = envPrivate;
-
-  if (!publicKey || !privateKey) {
-    const pubRow = db.prepare("SELECT value FROM app_secrets WHERE key = 'vapid_public_key'").get() as
-      | { value: string }
-      | undefined;
-    const privRow = db.prepare("SELECT value FROM app_secrets WHERE key = 'vapid_private_key'").get() as
-      | { value: string }
-      | undefined;
-
-    if (pubRow?.value && privRow?.value) {
-      publicKey = pubRow.value;
-      privateKey = privRow.value;
-    } else {
-      const generated = webPush.generateVAPIDKeys();
-      publicKey = generated.publicKey;
-      privateKey = generated.privateKey;
-      const now = Date.now();
-      db.prepare(`
-        INSERT INTO app_secrets (key, value, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-      `).run('vapid_public_key', publicKey, now);
-      db.prepare(`
-        INSERT INTO app_secrets (key, value, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-      `).run('vapid_private_key', privateKey, now);
+  if (envPublic && envPrivate) {
+    try {
+      webPush.setVapidDetails(subject, envPublic, envPrivate);
+      return { publicKey: envPublic, subject, source: 'env' };
+    } catch (err) {
+      console.error('Configured VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY invalid, falling back to SQLite keys:', err);
     }
   }
 
-  webPush.setVapidDetails(subject, publicKey, privateKey);
-  return { publicKey, subject };
+  const pubRow = db.prepare("SELECT value FROM app_secrets WHERE key = 'vapid_public_key'").get() as
+    | { value: string }
+    | undefined;
+  const privRow = db.prepare("SELECT value FROM app_secrets WHERE key = 'vapid_private_key'").get() as
+    | { value: string }
+    | undefined;
+
+  if (pubRow?.value && privRow?.value) {
+    try {
+      webPush.setVapidDetails(subject, pubRow.value, privRow.value);
+      return { publicKey: pubRow.value, subject, source: 'sqlite' };
+    } catch (err) {
+      console.warn('Stored SQLite VAPID keys invalid, regenerating:', err);
+    }
+  }
+
+  const generated = webPush.generateVAPIDKeys();
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO app_secrets (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run('vapid_public_key', generated.publicKey, now);
+  db.prepare(`
+    INSERT INTO app_secrets (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run('vapid_private_key', generated.privateKey, now);
+
+  webPush.setVapidDetails(subject, generated.publicKey, generated.privateKey);
+  return { publicKey: generated.publicKey, subject, source: 'sqlite' };
 }
 
 const vapidConfig = initializeVapidKeys();
@@ -1343,6 +1349,51 @@ async function runTrackerMonitorCycle(filterUserId?: string, force = false): Pro
   }
 }
 
+function getActiveEndpointsForUser(userId: string): string[] {
+  const rows = db
+    .prepare('SELECT endpoint FROM notification_subscriptions WHERE user_id = ? AND is_active = 1 ORDER BY updated_at DESC')
+    .all(userId) as Array<{ endpoint: string }>;
+  return rows.map(r => String(r.endpoint));
+}
+
+function isSafePushEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host.length < 4) return false;
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
+    ) {
+      return false;
+    }
+    // Block IPv4 loopback, private RFC1918, and link-local / cloud metadata ranges
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      const parts = host.split('.').map(Number);
+      if (parts.some(p => !Number.isInteger(p) || p < 0 || p > 255)) return false;
+      const [a, b] = parts;
+      if (a === 127 || a === 10 || a === 0) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+    }
+    // Block IPv6 literals / private ranges
+    if (host.startsWith('[') || host.includes(':')) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getTrackerStatePayload(userId: string) {
   const trackedTokens = db
     .prepare('SELECT * FROM tracked_tokens WHERE user_id = ? ORDER BY created_at DESC')
@@ -1360,20 +1411,20 @@ function getTrackerStatePayload(userId: string) {
     .prepare('SELECT * FROM notification_delivery_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 100')
     .all(userId)
     .map(serializeDeliveryLog);
-  const activeSubCountRow = db
-    .prepare('SELECT COUNT(*) as cnt FROM notification_subscriptions WHERE user_id = ? AND is_active = 1')
-    .get(userId) as { cnt: number };
+  const activeEndpoints = getActiveEndpointsForUser(userId);
 
   return {
     trackedTokens,
     alerts,
     triggeredAlerts,
     deliveryLogs,
-    pushSubscriptionCount: Number(activeSubCountRow?.cnt || 0),
+    pushSubscriptionCount: activeEndpoints.length,
+    activeEndpoints,
     monitorConfig: {
       pollIntervalMs: TRACKER_POLL_INTERVAL_MS,
       lastCycleAt: lastTrackerCycleAt,
       lastCycleStatus: lastTrackerCycleStatus,
+      vapidSource: vapidConfig.source,
     },
   };
 }
@@ -1419,14 +1470,20 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  // Identify authentic DEX ON DEMO backend API responses
+  // Identify authentic DEX ON DEMO backend API responses and disable caching
   app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-DexOnDemo-Api', '1');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     next();
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, mode: 'sqlite' });
+    res.json({
+      ok: true,
+      mode: 'sqlite',
+      pushReady: Boolean(vapidConfig.publicKey),
+      vapidSource: vapidConfig.source,
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -1609,7 +1666,14 @@ async function startServer() {
             .get(u.id, String(u.username).toLowerCase(), String(u.email).toLowerCase()) as DbUserRow | undefined;
 
           if (existing) {
-            if (currentUserId && (existing.id === currentUserId || u.id === currentUserId)) {
+            // Only auto-issue a session token if matching local credential proof is supplied
+            if (
+              currentUserId &&
+              (existing.id === currentUserId || u.id === currentUserId) &&
+              typeof u.passwordHash === 'string' &&
+              u.passwordHash.length > 0 &&
+              u.passwordHash === existing.password_hash
+            ) {
               activeUserRow = existing;
             }
             continue;
@@ -2293,7 +2357,7 @@ async function startServer() {
   // Strictly authenticated and scoped by req.authUser.id
   // -----------------------------------------------------------------------
   app.get('/api/tracker/push/vapid-public-key', requireAuth, (_req: AuthedRequest, res: Response) => {
-    res.json({ publicKey: vapidConfig.publicKey });
+    res.json({ publicKey: vapidConfig.publicKey, source: vapidConfig.source });
   });
 
   app.post('/api/tracker/push/subscribe', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -2304,8 +2368,8 @@ async function startServer() {
       const auth = String(req.body?.subscription?.keys?.auth || '').trim();
       const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
 
-      if (!endpoint || !endpoint.startsWith('https://') || !p256dh || !auth) {
-        res.status(400).json({ error: 'Valid Web Push subscription object is required.' });
+      if (!endpoint || !isSafePushEndpoint(endpoint) || !p256dh || !auth) {
+        res.status(400).json({ error: 'Valid HTTPS Web Push subscription object is required.' });
         return;
       }
 
@@ -2327,13 +2391,12 @@ async function startServer() {
           last_error = NULL
       `).run(subId, authUser.id, endpoint, p256dh, auth, userAgent, now, now);
 
-      const countRow = db
-        .prepare('SELECT COUNT(*) as cnt FROM notification_subscriptions WHERE user_id = ? AND is_active = 1')
-        .get(authUser.id) as { cnt: number };
-
+      const activeEndpoints = getActiveEndpointsForUser(authUser.id);
       res.json({
         success: true,
-        pushSubscriptionCount: Number(countRow?.cnt || 0),
+        endpoint,
+        pushSubscriptionCount: activeEndpoints.length,
+        activeEndpoints,
       });
     } catch (err) {
       console.error('Push subscribe error:', err);
@@ -2353,13 +2416,12 @@ async function startServer() {
       } else {
         db.prepare('DELETE FROM notification_subscriptions WHERE user_id = ?').run(authUser.id);
       }
-      const countRow = db
-        .prepare('SELECT COUNT(*) as cnt FROM notification_subscriptions WHERE user_id = ? AND is_active = 1')
-        .get(authUser.id) as { cnt: number };
+      const activeEndpoints = getActiveEndpointsForUser(authUser.id);
 
       res.json({
         success: true,
-        pushSubscriptionCount: Number(countRow?.cnt || 0),
+        pushSubscriptionCount: activeEndpoints.length,
+        activeEndpoints,
       });
     } catch (err) {
       console.error('Push unsubscribe error:', err);
@@ -2370,14 +2432,22 @@ async function startServer() {
   app.post('/api/tracker/push/test', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const authUser = req.authUser!;
+      const preferredEndpoint = String(req.body?.endpoint || '').trim();
       const subs = db
         .prepare('SELECT * FROM notification_subscriptions WHERE user_id = ? AND is_active = 1')
         .all(authUser.id) as any[];
 
       if (subs.length === 0) {
-        res.status(400).json({ error: 'No active push subscription found on this device. Enable push notifications first.' });
+        res.status(400).json({
+          error: 'No active push subscription registered on the server for your account. Tap Enable Push Alerts first.',
+        });
         return;
       }
+
+      const targetSubs =
+        preferredEndpoint && subs.some(s => String(s.endpoint) === preferredEndpoint)
+          ? subs.filter(s => String(s.endpoint) === preferredEndpoint)
+          : subs;
 
       const title = 'DEX ON DEMO 🚀';
       const body = `Test Market Cap Alert verified for @${authUser.username}! Background Web Push delivery is active.`;
@@ -2396,7 +2466,8 @@ async function startServer() {
 
       let delivered = 0;
       let failed = 0;
-      for (const sub of subs) {
+      let lastErrorMessage = '';
+      for (const sub of targetSubs) {
         const logId = 'log_' + Date.now() + '_' + crypto.randomBytes(3).toString('hex');
         try {
           const pushRes = await webPush.sendNotification(
@@ -2422,18 +2493,31 @@ async function startServer() {
           failed++;
           const statusCode = Number(err?.statusCode || 0);
           const errMsg = String(err?.body || err?.message || 'Push send failed').slice(0, 240);
+          lastErrorMessage = statusCode ? `HTTP ${statusCode}: ${errMsg}` : errMsg;
           if (statusCode === 404 || statusCode === 410) {
             db.prepare('UPDATE notification_subscriptions SET is_active = 0, last_error = ? WHERE id = ?').run(
               `Expired (${statusCode})`,
               sub.id
             );
+          } else {
+            db.prepare('UPDATE notification_subscriptions SET last_error = ? WHERE id = ?').run(lastErrorMessage, sub.id);
           }
           db.prepare(`
             INSERT INTO notification_delivery_logs (
               id, user_id, alert_id, triggered_alert_id, subscription_id,
               token_address, token_symbol, title, body, status, http_status, error_message, created_at
-            ) VALUES (?, ?, NULL, NULL, ?, 'TEST', 'TEST', ?, ?, 'failed', ?, ?, ?)
-          `).run(logId, authUser.id, String(sub.id), title, body, statusCode || null, errMsg, Date.now());
+            ) VALUES (?, ?, NULL, NULL, ?, 'TEST', 'TEST', ?, ?, ?, ?, ?, ?)
+          `).run(
+            logId,
+            authUser.id,
+            String(sub.id),
+            title,
+            body,
+            statusCode === 404 || statusCode === 410 ? 'expired_removed' : 'failed',
+            statusCode || null,
+            errMsg,
+            Date.now()
+          );
         }
       }
 
@@ -2441,6 +2525,7 @@ async function startServer() {
         success: delivered > 0,
         delivered,
         failed,
+        error: delivered === 0 ? lastErrorMessage || 'Push service rejected the notification.' : undefined,
         ...getTrackerStatePayload(authUser.id),
       });
     } catch (err) {

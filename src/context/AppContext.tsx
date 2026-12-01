@@ -95,6 +95,24 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+function areApplicationServerKeysEqual(
+  existingKey: ArrayBuffer | null | undefined,
+  vapidPublicKey: string
+): boolean {
+  if (!existingKey || !vapidPublicKey) return false;
+  try {
+    const existingBytes = new Uint8Array(existingKey);
+    const expectedBytes = urlBase64ToUint8Array(vapidPublicKey);
+    if (existingBytes.length !== expectedBytes.length) return false;
+    for (let i = 0; i < existingBytes.length; i++) {
+      if (existingBytes[i] !== expectedBytes[i]) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface AppContextType {
   user: User | null;
   isAuthHydrating: boolean;
@@ -192,6 +210,11 @@ interface AppContextType {
   pushPermission: NotificationPermission | 'unsupported';
   isPushSubscribed: boolean;
   isPushWorking: boolean;
+  backendReachable: boolean | null;
+  hasServerSession: boolean;
+  isInIframe: boolean;
+  pushSetupError: string | null;
+  localPushEndpoint: string | null;
   enablePushNotifications: () => Promise<{ success: boolean; error?: string }>;
   disablePushNotifications: () => Promise<void>;
   sendTestPushNotification: () => Promise<{ success: boolean; error?: string }>;
@@ -339,6 +362,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [triggeredAlerts, setTriggeredAlerts] = useState<TriggeredAlert[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationDeliveryLog[]>([]);
   const [pushSubscriptionCount, setPushSubscriptionCount] = useState<number>(0);
+  const [backendActiveEndpoints, setBackendActiveEndpoints] = useState<string[]>([]);
+  const [localPushEndpoint, setLocalPushEndpoint] = useState<string | null>(null);
+  const [backendReachable, setBackendReachable] = useState<boolean | null>(null);
+  const [hasServerSession, setHasServerSession] = useState<boolean>(() => Boolean(getSessionToken()));
+  const [pushSetupError, setPushSetupError] = useState<string | null>(null);
+  const isInIframe = useMemo(
+    () => (typeof window !== 'undefined' ? window.self !== window.top : false),
+    []
+  );
   const [trackerMonitorConfig, setTrackerMonitorConfig] = useState<TrackerMonitorConfig>({
     pollIntervalMs: 15000,
     lastCycleAt: null,
@@ -363,7 +395,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
-  const [isPushSubscribed, setIsPushSubscribed] = useState(false);
+  // Strict truth: Enabled ONLY when permission granted + browser subscribed + backend SQLite confirms this device endpoint
+  const isPushSubscribed = Boolean(
+    pushSupported &&
+      pushPermission === 'granted' &&
+      localPushEndpoint &&
+      pushSubscriptionCount > 0 &&
+      backendActiveEndpoints.includes(localPushEndpoint)
+  );
   const [isPushWorking, setIsPushWorking] = useState(false);
 
   // Duplicate transaction lock & loading flag
@@ -468,6 +507,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggeredAlerts: TriggeredAlert[];
     deliveryLogs: NotificationDeliveryLog[];
     pushSubscriptionCount: number;
+    activeEndpoints?: string[];
     monitorConfig: TrackerMonitorConfig;
   }) => {
     setTrackedTokens(state.trackedTokens || []);
@@ -475,18 +515,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTriggeredAlerts(state.triggeredAlerts || []);
     setNotificationLogs(state.deliveryLogs || []);
     setPushSubscriptionCount(Number(state.pushSubscriptionCount || 0));
+    setBackendActiveEndpoints(Array.isArray(state.activeEndpoints) ? state.activeEndpoints : []);
     if (state.monitorConfig) {
       setTrackerMonitorConfig(state.monitorConfig);
     }
   }, []);
 
   const refreshTrackerState = useCallback(async (forceMarketRefresh = false) => {
-    if (!getSessionToken()) {
+    const token = getSessionToken();
+    setHasServerSession(Boolean(token));
+    if (!token) {
       setTrackedTokens([]);
       setMarketCapAlerts([]);
       setTriggeredAlerts([]);
       setNotificationLogs([]);
       setPushSubscriptionCount(0);
+      setBackendActiveEndpoints([]);
       return;
     }
     if (forceMarketRefresh) {
@@ -495,11 +539,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsTrackerLoading(true);
     }
     try {
-      const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
-      if (!backendOk) return;
+      const backendOk = await probeBackendHealth(forceMarketRefresh);
+      setBackendReachable(backendOk);
+      if (!backendOk) {
+        setPushSetupError(
+          'Backend server (/api/*) is unreachable. Market Cap monitoring and Web Push require the Node server (server.ts).'
+        );
+        return;
+      }
       const res = forceMarketRefresh ? await apiRefreshTrackedTokens() : await apiGetTrackerState();
       if (res.ok && res.data) {
+        setBackendReachable(true);
+        setHasServerSession(true);
         applyTrackerState(res.data);
+      } else if (res.status === 401 && !res.isMissingBackend) {
+        setHasServerSession(false);
+        setPushSubscriptionCount(0);
+        setBackendActiveEndpoints([]);
+        setPushSetupError('Server session expired. Sign in again to load Token Tracker & Push Alerts.');
+      } else if (res.isMissingBackend) {
+        setBackendReachable(false);
+        setPushSetupError(res.error || 'Backend server (/api/*) is unreachable.');
       }
     } finally {
       setIsTrackerLoading(false);
@@ -510,22 +570,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncBrowserPushStatus = useCallback(async () => {
     if (!pushSupported) {
       setPushPermission('unsupported');
-      setIsPushSubscribed(false);
+      setLocalPushEndpoint(null);
       return;
     }
     setPushPermission(Notification.permission);
     try {
       const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       const existingSub = await reg.pushManager.getSubscription();
-      setIsPushSubscribed(Boolean(existingSub));
-      if (existingSub && getSessionToken()) {
-        const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
+      setLocalPushEndpoint(existingSub?.endpoint || null);
+
+      const token = getSessionToken();
+      setHasServerSession(Boolean(token));
+
+      if (existingSub && token) {
+        const backendOk = await probeBackendHealth(false);
+        setBackendReachable(backendOk);
         if (backendOk) {
-          await apiSubscribePush(existingSub.toJSON());
+          const keyRes = await apiGetVapidPublicKey();
+          if (keyRes.ok && keyRes.data?.publicKey) {
+            const keyMatches = areApplicationServerKeysEqual(
+              existingSub.options?.applicationServerKey,
+              keyRes.data.publicKey
+            );
+            if (!keyMatches) {
+              // Old subscription used an outdated VAPID key; clear local endpoint until user re-enables or re-subscribe automatically if permission granted
+              if (Notification.permission === 'granted') {
+                try {
+                  await existingSub.unsubscribe();
+                  const freshSub = await reg.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: urlBase64ToUint8Array(keyRes.data.publicKey),
+                  });
+                  setLocalPushEndpoint(freshSub.endpoint);
+                  const subRes = await apiSubscribePush(freshSub.toJSON());
+                  if (subRes.ok && subRes.data) {
+                    setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
+                    setBackendActiveEndpoints(
+                      subRes.data.activeEndpoints || (freshSub.endpoint ? [freshSub.endpoint] : [])
+                    );
+                    setPushSetupError(null);
+                  }
+                } catch {
+                  setLocalPushEndpoint(null);
+                }
+              }
+              return;
+            }
+          }
+
+          const subRes = await apiSubscribePush(existingSub.toJSON());
+          if (subRes.ok && subRes.data) {
+            setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
+            setBackendActiveEndpoints(
+              subRes.data.activeEndpoints || (existingSub.endpoint ? [existingSub.endpoint] : [])
+            );
+          } else if (subRes.status === 401 && !subRes.isMissingBackend) {
+            setHasServerSession(false);
+          }
         }
       }
     } catch {
-      // Ignore registration warning if restricted in embedded iframe/non-HTTPS preview
+      // Service worker registration blocked in embedded frame or insecure context
     }
   }, [pushSupported]);
 
@@ -552,7 +657,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let active = true;
     const bootstrap = async () => {
       try {
-        const backendOk = await probeBackendHealth();
+        const backendOk = await probeBackendHealth(true);
+        setBackendReachable(backendOk);
         const localCurrent = getLocalCurrentUser();
 
         if (backendOk) {
@@ -563,20 +669,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
 
           if (active && migrated && migrated.user) {
+            setHasServerSession(Boolean(getSessionToken()));
             applyServerUserPayload(migrated);
           } else if (getSessionToken()) {
             const meRes = await apiGetMe();
             if (active) {
               if (meRes.ok && meRes.data) {
+                setHasServerSession(true);
                 applyServerUserPayload(meRes.data);
               } else if (meRes.status === 401 && !meRes.isMissingBackend) {
                 setSessionToken(null);
+                setHasServerSession(false);
                 if (localCurrent) {
                   const recovered = await apiMigrateLocalIfNeeded({
                     force: true,
                     preferredCurrentUserId: localCurrent.id,
                   });
                   if (active && recovered && recovered.user) {
+                    setHasServerSession(Boolean(getSessionToken()));
                     applyServerUserPayload(recovered);
                   } else {
                     persistLocalCurrentUser(null);
@@ -595,6 +705,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }
               }
             }
+          } else {
+            setHasServerSession(false);
           }
 
           const annRes = await apiGetAnnouncements();
@@ -602,6 +714,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAnnouncements(annRes.data.announcements);
           }
         } else if (active && localCurrent) {
+          setHasServerSession(false);
           hydrateFromLocalUser(localCurrent);
         }
 
@@ -1478,13 +1591,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  // Auth Functions (Backend SQLite + Automatic Recovery + Static/Vercel Fallback)
+  // Auth Functions (Backend SQLite + Automatic Recovery + Static Fallback)
   const signUp = async (username: string, email: string, pass: string) => {
-    const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
+    const backendOk = await probeBackendHealth(true);
+    setBackendReachable(backendOk);
     if (backendOk) {
       const res = await apiSignUp(username, email, pass);
       if (res.ok && res.data) {
         setSessionToken(res.data.token);
+        setHasServerSession(true);
+        setPushSetupError(null);
         applyServerUserPayload(res.data);
         setActiveTab('dashboard');
         addToast('success', t('authSuccess'), t('initialSolGift'));
@@ -1502,11 +1618,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const signIn = async (identifier: string, pass: string) => {
-    const backendOk = isBackendKnownAvailable() ?? (await probeBackendHealth());
+    const backendOk = await probeBackendHealth(true);
+    setBackendReachable(backendOk);
     if (backendOk) {
       const res = await apiLogin(identifier, pass);
       if (res.ok && res.data) {
         setSessionToken(res.data.token);
+        setHasServerSession(true);
+        setPushSetupError(null);
         applyServerUserPayload(res.data);
         setActiveTab('dashboard');
         addToast('success', t('authSuccess'), `Logged in as ${res.data.user.username}`);
@@ -1531,6 +1650,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
           if (migrated && migrated.token && migrated.user) {
             setSessionToken(migrated.token);
+            setHasServerSession(true);
+            setPushSetupError(null);
             applyServerUserPayload(migrated);
             setActiveTab('dashboard');
             addToast('success', t('authSuccess'), `Logged in as ${migrated.user.username}`);
@@ -1542,6 +1663,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const retry = await apiLogin(identifier, pass);
           if (retry.ok && retry.data) {
             setSessionToken(retry.data.token);
+            setHasServerSession(true);
+            setPushSetupError(null);
             applyServerUserPayload(retry.data);
             setActiveTab('dashboard');
             addToast('success', t('authSuccess'), `Logged in as ${retry.data.user.username}`);
@@ -1568,6 +1691,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await apiLogout();
     }
     setSessionToken(null);
+    setHasServerSession(false);
+    setPushSetupError(null);
     persistLocalCurrentUser(null);
     setUserState(null);
     setWallet(EMPTY_WALLET);
@@ -1579,6 +1704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTriggeredAlerts([]);
     setNotificationLogs([]);
     setPushSubscriptionCount(0);
+    setBackendActiveEndpoints([]);
     setActiveTab('dashboard');
     addToast('info', 'Logged Out', 'You have been logged out.');
   };
@@ -1751,37 +1877,111 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Android / Browser Web Push Registration & Subscription
+  // Android / Browser Web Push Registration & Backend-Confirmed Subscription
   const enablePushNotifications = async (): Promise<{ success: boolean; error?: string }> => {
+    setPushSetupError(null);
     if (!pushSupported) {
-      const msg = 'Push notifications require Chrome/Edge/Android PWA on HTTPS or localhost.';
+      const msg =
+        'Push notifications require a supported HTTPS browser (Chrome / Edge / Android Chrome PWA).';
+      setPushSetupError(msg);
       addToast('error', 'Push Unsupported', msg);
       return { success: false, error: msg };
     }
+
     setIsPushWorking(true);
     try {
-      const permission = await Notification.requestPermission();
+      // 1. Verify live backend server health (never stay trapped in local-only fallback)
+      const backendOk = await probeBackendHealth(true);
+      setBackendReachable(backendOk);
+      if (!backendOk) {
+        const msg =
+          'Backend server (/api/*) is unreachable on this URL. Persistent Market Cap tracking and Web Push require running DEX ON DEMO with server.ts.';
+        setPushSetupError(msg);
+        addToast('error', 'Backend Unreachable', msg);
+        return { success: false, error: msg };
+      }
+
+      // 2. Ensure authenticated server session exists
+      let token = getSessionToken();
+      if (!token && user) {
+        const recovered = await apiMigrateLocalIfNeeded({
+          force: true,
+          preferredCurrentUserId: user.id,
+        });
+        if (recovered && recovered.user) {
+          applyServerUserPayload(recovered);
+        }
+        token = getSessionToken();
+      }
+      setHasServerSession(Boolean(token));
+      if (!token) {
+        const msg =
+          'Your server session is missing or expired. Please sign in again so push alerts can be securely bound to your account.';
+        setPushSetupError(msg);
+        addToast('error', 'Sign In Required', msg);
+        setAuthModalOpen(true);
+        return { success: false, error: msg };
+      }
+
+      // 3. Request Notification permission (detect iframe restrictions cleanly)
+      let permission: NotificationPermission;
+      try {
+        permission = await Notification.requestPermission();
+      } catch (permErr: any) {
+        const msg = isInIframe
+          ? 'Browser notifications are blocked inside embedded preview frames. Open DEX ON DEMO directly in a full Chrome tab or install the PWA to enable Push Alerts.'
+          : permErr?.message || 'Could not request browser notification permission.';
+        setPushSetupError(msg);
+        addToast('error', 'Permission Blocked', msg);
+        return { success: false, error: msg };
+      }
+
       setPushPermission(permission);
       if (permission !== 'granted') {
         const msg =
           permission === 'denied'
-            ? 'Notification permission blocked. Enable notifications for DEX ON DEMO in your browser/Android site settings.'
-            : 'Notification permission was dismissed.';
+            ? isInIframe
+              ? 'Notifications are blocked inside this embedded preview frame. Open DEX ON DEMO in a full Android/desktop Chrome tab and allow notifications.'
+              : 'Notification permission is blocked. Open Chrome Site Settings → Notifications and allow DEX ON DEMO.'
+            : 'Notification permission prompt was dismissed.';
+        setPushSetupError(msg);
         addToast('error', 'Permission Needed', msg);
         return { success: false, error: msg };
       }
 
+      // 4. Register Service Worker and await activation
       const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       await navigator.serviceWorker.ready;
 
+      // 5. Retrieve backend VAPID public key
       const keyRes = await apiGetVapidPublicKey();
+      if (keyRes.status === 401 && !keyRes.isMissingBackend) {
+        setSessionToken(null);
+        setHasServerSession(false);
+        const msg = 'Your server session expired. Please sign in again to activate Push Alerts.';
+        setPushSetupError(msg);
+        addToast('error', 'Session Expired', msg);
+        setAuthModalOpen(true);
+        return { success: false, error: msg };
+      }
       if (!keyRes.ok || !keyRes.data?.publicKey) {
-        const msg = keyRes.error || 'Could not retrieve server push key.';
+        const msg = keyRes.error || 'Could not retrieve server VAPID push key.';
+        setPushSetupError(msg);
         addToast('error', 'Push Setup Failed', msg);
         return { success: false, error: msg };
       }
 
+      // 6. Verify existing subscription matches current VAPID key; re-subscribe if mismatched
       let sub = await reg.pushManager.getSubscription();
+      if (sub && !areApplicationServerKeysEqual(sub.options?.applicationServerKey, keyRes.data.publicKey)) {
+        try {
+          await sub.unsubscribe();
+        } catch {
+          // Proceed to re-subscribe cleanly
+        }
+        sub = null;
+      }
+
       if (!sub) {
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
@@ -1789,19 +1989,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
+      // 7. Persist subscription on server and verify backend confirmation before marking Enabled
       const subRes = await apiSubscribePush(sub.toJSON());
-      if (!subRes.ok || !subRes.data) {
-        const msg = subRes.error || 'Failed to register push device with backend.';
+      if (!subRes.ok || !subRes.data || subRes.data.pushSubscriptionCount <= 0) {
+        const msg = subRes.error || 'Backend did not confirm push subscription storage.';
+        setPushSetupError(msg);
         addToast('error', 'Push Registration Error', msg);
         return { success: false, error: msg };
       }
 
-      setIsPushSubscribed(true);
+      const confirmedEndpoints =
+        subRes.data.activeEndpoints || (sub.endpoint ? [sub.endpoint] : []);
+      if (!confirmedEndpoints.includes(sub.endpoint)) {
+        const msg = 'Server could not verify this device subscription endpoint.';
+        setPushSetupError(msg);
+        addToast('error', 'Verification Error', msg);
+        return { success: false, error: msg };
+      }
+
+      setLocalPushEndpoint(sub.endpoint);
       setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
-      addToast('success', 'Push Alerts Enabled 🚀', 'This device will receive automatic Market Cap alerts even in the background.');
+      setBackendActiveEndpoints(confirmedEndpoints);
+      setPushSetupError(null);
+      await refreshTrackerState(false);
+
+      addToast(
+        'success',
+        'Push Alerts Enabled 🚀',
+        'Verified with backend server. Market Cap alerts will deliver even when the app is closed.'
+      );
       return { success: true };
     } catch (err: any) {
-      const msg = err?.message || 'Could not enable Web Push on this browser/device.';
+      const rawMsg = err?.message || 'Could not enable Web Push on this browser/device.';
+      const msg =
+        isInIframe && /permission|denied|blocked|push/i.test(rawMsg)
+          ? `${rawMsg} Open DEX ON DEMO in a standalone Chrome tab or installed PWA.`
+          : rawMsg;
+      setPushSetupError(msg);
       addToast('error', 'Push Activation Failed', msg);
       return { success: false, error: msg };
     } finally {
@@ -1811,8 +2035,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const disablePushNotifications = async () => {
     setIsPushWorking(true);
+    setPushSetupError(null);
     try {
-      let endpoint: string | undefined;
+      let endpoint: string | undefined = localPushEndpoint || undefined;
       if (pushSupported) {
         const reg = await navigator.serviceWorker.getRegistration('/');
         const sub = await reg?.pushManager.getSubscription();
@@ -1821,10 +2046,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await sub.unsubscribe();
         }
       }
+      setLocalPushEndpoint(null);
       const res = await apiUnsubscribePush(endpoint);
-      setIsPushSubscribed(false);
       if (res.ok && res.data) {
         setPushSubscriptionCount(res.data.pushSubscriptionCount);
+        setBackendActiveEndpoints(res.data.activeEndpoints || []);
+      } else {
+        setPushSubscriptionCount(0);
+        setBackendActiveEndpoints([]);
       }
       addToast('info', 'Push Disabled', 'This device has been unsubscribed from Market Cap push notifications.');
     } finally {
@@ -1834,18 +2063,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const sendTestPushNotification = async (): Promise<{ success: boolean; error?: string }> => {
     setIsPushWorking(true);
+    setPushSetupError(null);
     try {
-      const res = await apiSendTestPush();
+      const res = await apiSendTestPush(localPushEndpoint || undefined);
       if (res.ok && res.data) {
         applyTrackerState(res.data);
         if (res.data.success) {
           addToast('success', 'Test Push Sent 🚀', 'Check your device notification shade!');
           return { success: true };
         }
-        addToast('error', 'Delivery Issue', 'Push endpoint rejected test delivery. Check delivery log below.');
-        return { success: false, error: 'Push endpoint failed to accept message.' };
+        const errMsg = res.data.error || 'Push endpoint rejected test delivery. Check Push Delivery Logs below.';
+        setPushSetupError(errMsg);
+        addToast('error', 'Delivery Issue', errMsg);
+        return { success: false, error: errMsg };
       }
       const msg = res.error || 'Could not send test notification.';
+      setPushSetupError(msg);
       addToast('error', 'Test Push Failed', msg);
       return { success: false, error: msg };
     } finally {
@@ -1913,6 +2146,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushPermission,
         isPushSubscribed,
         isPushWorking,
+        backendReachable,
+        hasServerSession,
+        isInIframe,
+        pushSetupError,
+        localPushEndpoint,
         enablePushNotifications,
         disablePushNotifications,
         sendTestPushNotification,
