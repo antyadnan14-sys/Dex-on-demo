@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { MissingConfigError, SchemaNotReadyError } from './http';
-import { hashPasswordSecure, generateReferralCode } from './crypto';
+import { MissingConfigError, SchemaNotReadyError } from './http.js';
+import { hashPasswordSecure, generateReferralCode } from './crypto.js';
 import {
   serializeUser,
   serializeWallet,
@@ -13,7 +13,7 @@ import {
   serializeMarketCapAlert,
   serializeTriggeredAlert,
   serializeDeliveryLog,
-} from './serializers';
+} from './serializers.js';
 import type {
   DbUserRow,
   DbWalletRow,
@@ -24,7 +24,7 @@ import type {
   DbTokenPriceCacheRow,
   MarketCapSource,
   AlertDirection,
-} from './types';
+} from './types.js';
 
 export interface TpSlInput {
   enabled: boolean;

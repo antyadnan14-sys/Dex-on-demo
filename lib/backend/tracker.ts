@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
-import type { AppStore } from './store';
-import { getVapidConfig, webPush } from './vapid';
+import type { AppStore } from './store.js';
+import { getVapidConfig, webPush } from './vapid.js';
 import {
   fetchTrackerMarketSnapshots,
   formatCompactUsd,
   formatFullUsd,
-} from './market';
-import type { AlertDirection, MarketCapSource } from './types';
+} from './market.js';
+import type { AlertDirection, MarketCapSource } from './types.js';
 
 export interface PendingTriggerDispatch {
   userId: string;
@@ -511,6 +511,7 @@ export async function getTrackerStatePayload(store: AppStore, userId: string) {
       lastCycleAt: state.lastCycleAt,
       lastCycleStatus: state.lastCycleStatus,
       vapidSource: vapid.source,
+      executionMode: process.env.VERCEL === '1' ? 'vercel-cron' : 'server-interval',
     },
   };
 }

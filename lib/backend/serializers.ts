@@ -1,4 +1,4 @@
-import {
+import type {
   DbUserRow,
   DbWalletRow,
   DbPositionRow,
@@ -9,7 +9,7 @@ import {
   DbMarketCapAlertRow,
   DbTriggeredAlertRow,
   DbDeliveryLogRow,
-} from './types';
+} from './types.js';
 
 export function serializeUser(row: DbUserRow) {
   return {

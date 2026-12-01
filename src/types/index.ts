@@ -250,6 +250,7 @@ export interface TrackerMonitorConfig {
   lastCycleAt: number | null;
   lastCycleStatus: 'idle' | 'ok' | 'rate_limited' | 'error';
   vapidSource?: 'env' | 'sqlite';
+  executionMode?: 'vercel-cron' | 'server-interval';
 }
 
 export interface TrackerState {

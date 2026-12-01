@@ -1,4 +1,6 @@
-import * as webPush from 'web-push';
+import * as webPushPkg from 'web-push';
+
+const webPush: typeof webPushPkg = (webPushPkg as any).default || webPushPkg;
 
 export interface VapidResolution {
   configured: boolean;
@@ -48,8 +50,6 @@ export async function getVapidConfig(secretStore?: SecretReaderWriter): Promise<
     }
   }
 
-  // On Vercel / Supabase serverless deployments, env vars MUST be configured in Vercel Environment Variables
-  // so every stateless function shares identical VAPID keys.
   const isVercelOrSupabase =
     process.env.VERCEL === '1' ||
     Boolean((process.env.SUPABASE_URL || '').trim() && (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());

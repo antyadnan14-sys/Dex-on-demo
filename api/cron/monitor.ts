@@ -5,10 +5,10 @@ import {
   handleApiError,
   handleCorsPreflight,
   sendJson,
-} from '../_lib/http';
-import { timingSafeEqualString } from '../_lib/crypto';
-import { getStore } from '../_lib/store';
-import { runTrackerMonitorCycle } from '../_lib/tracker';
+} from '../../lib/backend/http.js';
+import { timingSafeEqualString } from '../../lib/backend/crypto.js';
+import { getStore } from '../../lib/backend/store.js';
+import { runTrackerMonitorCycle } from '../../lib/backend/tracker.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleCorsPreflight(req, res)) return;

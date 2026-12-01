@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { DbUserRow } from './types';
+import type { DbUserRow } from './types.js';
 
 export class MissingConfigError extends Error {
   public readonly missingEnv: string[];
@@ -142,22 +142,6 @@ export function getBearerToken(req: ApiRequest): string | null {
   return token || null;
 }
 
-export function getSubPathSegments(req: ApiRequest, apiPrefix: string): string[] {
-  const rawUrl = String(req.originalUrl || req.url || '/');
-  const pathname = rawUrl.split('?')[0];
-  const normalizedPrefix = apiPrefix.startsWith('/') ? apiPrefix : `/${apiPrefix}`;
-  let tail = pathname;
-  if (pathname === normalizedPrefix || pathname === `${normalizedPrefix}/`) {
-    tail = '';
-  } else if (pathname.startsWith(`${normalizedPrefix}/`)) {
-    tail = pathname.slice(normalizedPrefix.length + 1);
-  }
-  return tail
-    .split('/')
-    .map((s) => decodeURIComponent(s).trim())
-    .filter(Boolean);
-}
-
 export function getQueryParam(req: ApiRequest, key: string): string {
   if (req.query && req.query[key] !== undefined) {
     const val = req.query[key];
@@ -170,6 +154,46 @@ export function getQueryParam(req: ApiRequest, key: string): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Resolves full /api/<segments> path cleanly under both:
+ * 1) Vercel non-Next.js rewrite `/api/(.*)` -> `/api/index?__api_path=$1`
+ * 2) Local Express `app.use('/api', ...)` where `req.originalUrl` is `/api/...`
+ */
+export function getApiPathSegments(req: ApiRequest): string[] {
+  const forwardedPath = getQueryParam(req, '__api_path').trim();
+  if (forwardedPath) {
+    return forwardedPath
+      .split('/')
+      .map((s) => {
+        try {
+          return decodeURIComponent(s).trim();
+        } catch {
+          return s.trim();
+        }
+      })
+      .filter(Boolean);
+  }
+
+  const rawUrl = String(req.originalUrl || req.url || '/');
+  const pathname = rawUrl.split('?')[0];
+  let tail = pathname;
+  if (pathname === '/api' || pathname === '/api/') {
+    tail = '';
+  } else if (pathname.startsWith('/api/')) {
+    tail = pathname.slice(5);
+  }
+  return tail
+    .split('/')
+    .map((s) => {
+      try {
+        return decodeURIComponent(s).trim();
+      } catch {
+        return s.trim();
+      }
+    })
+    .filter(Boolean);
 }
 
 export interface AuthSessionLookup {

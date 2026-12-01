@@ -1,4 +1,4 @@
-import type { AlertDirection, MarketCapSource } from './types';
+import type { AlertDirection, MarketCapSource } from './types.js';
 
 export const SOL_MINT = 'So11111111111111111111111111111111111111112';
 export const DEFAULT_SOL_USD_PRICE = 188.5;

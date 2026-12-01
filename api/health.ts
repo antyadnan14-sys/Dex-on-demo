@@ -4,9 +4,9 @@ import {
   MissingConfigError,
   handleCorsPreflight,
   sendJson,
-} from './_lib/http';
-import { getStore } from './_lib/store';
-import { getVapidConfig } from './_lib/vapid';
+} from '../lib/backend/http.js';
+import { getStore } from '../lib/backend/store.js';
+import { getVapidConfig } from '../lib/backend/vapid.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleCorsPreflight(req, res)) return;

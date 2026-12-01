@@ -2,18 +2,11 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
-import healthHandler from './api/health';
-import cronMonitorHandler from './api/cron/monitor';
-import authHandler from './api/auth/[...slug]';
-import meHandler from './api/me';
-import tradeHandler from './api/trade/[...slug]';
-import positionsHandler from './api/positions/[...slug]';
-import walletHandler from './api/wallet/[...slug]';
-import watchlistHandler from './api/watchlist/[...slug]';
-import announcementsHandler from './api/announcements';
-import trackerHandler from './api/tracker/[...slug]';
-import { getStore } from './api/_lib/store';
-import { runTrackerMonitorCycle } from './api/_lib/tracker';
+import healthHandler from './api/health.js';
+import cronMonitorHandler from './api/cron/monitor.js';
+import apiIndexHandler from './api/index.js';
+import { getStore } from './lib/backend/store.js';
+import { runTrackerMonitorCycle } from './lib/backend/tracker.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const TRACKER_POLL_INTERVAL_MS = Math.max(
@@ -28,7 +21,7 @@ function adaptHandler(fn: (req: any, res: any) => Promise<void> | void) {
 }
 
 async function startServer() {
-  // Initialize DB store on startup
+  // Initialize DB store on startup (for local AI Studio preview / self-hosted Node dev)
   const store = await getStore();
   console.log(`DEX ON DEMO storage backend initialized in mode: ${store.mode}`);
 
@@ -37,20 +30,7 @@ async function startServer() {
 
   app.all('/api/health', adaptHandler(healthHandler));
   app.all('/api/cron/monitor', adaptHandler(cronMonitorHandler));
-  app.use('/api/auth', adaptHandler(authHandler));
-  app.all('/api/me', adaptHandler(meHandler));
-  app.use('/api/trade', adaptHandler(tradeHandler));
-  app.use('/api/positions', adaptHandler(positionsHandler));
-  app.use('/api/wallet', adaptHandler(walletHandler));
-  app.use('/api/watchlist', adaptHandler(watchlistHandler));
-  app.all('/api/announcements', adaptHandler(announcementsHandler));
-  app.use('/api/tracker', adaptHandler(trackerHandler));
-
-  app.use('/api', (_req: Request, res: Response) => {
-    res.setHeader('X-DexOnDemo-Api', '1');
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.status(404).json({ error: 'API endpoint not found' });
-  });
+  app.use('/api', adaptHandler(apiIndexHandler));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
