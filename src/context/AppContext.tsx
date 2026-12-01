@@ -51,6 +51,7 @@ import {
 } from '../services/tokens';
 import {
   probeBackendHealth,
+  getBackendHealthDiagnostics,
   isBackendKnownAvailable,
   getSessionToken,
   setSessionToken,
@@ -541,16 +542,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const backendOk = await probeBackendHealth(forceMarketRefresh);
       setBackendReachable(backendOk);
+      const diag = getBackendHealthDiagnostics();
       if (!backendOk) {
-        setPushSetupError(
-          'Backend server (/api/*) is unreachable. Market Cap monitoring and Web Push require the Node server (server.ts).'
-        );
+        if (diag?.reachable && diag.missingEnv && diag.missingEnv.length > 0) {
+          setPushSetupError(
+            `Backend API is live, but setup is incomplete. Missing Vercel Environment Variables: ${diag.missingEnv.join(', ')}. ${diag.error || ''}`
+          );
+        } else if (diag?.reachable && diag.schemaReady === false) {
+          setPushSetupError(
+            diag.error || 'Supabase database tables are not initialized. Run /supabase/schema.sql in Supabase SQL Editor.'
+          );
+        } else {
+          setPushSetupError(
+            'Backend API (/api/*) is unreachable on this deployment URL. Verify Vercel deployment includes /api/* Serverless Functions and check /api/health.'
+          );
+        }
         return;
+      }
+      if (diag?.reachable && diag.pushReady === false) {
+        setPushSetupError(
+          diag.error || 'Add VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in Vercel Environment Variables to enable Web Push alerts.'
+        );
       }
       const res = forceMarketRefresh ? await apiRefreshTrackedTokens() : await apiGetTrackerState();
       if (res.ok && res.data) {
         setBackendReachable(true);
         setHasServerSession(true);
+        if (diag?.pushReady !== false) {
+          setPushSetupError(null);
+        }
         applyTrackerState(res.data);
       } else if (res.status === 401 && !res.isMissingBackend) {
         setHasServerSession(false);
@@ -559,7 +579,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPushSetupError('Server session expired. Sign in again to load Token Tracker & Push Alerts.');
       } else if (res.isMissingBackend) {
         setBackendReachable(false);
-        setPushSetupError(res.error || 'Backend server (/api/*) is unreachable.');
+        setPushSetupError(res.error || 'Backend API (/api/*) is unreachable.');
+      } else if (!res.ok && res.error) {
+        setPushSetupError(res.error);
       }
     } finally {
       setIsTrackerLoading(false);
@@ -1591,7 +1613,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  // Auth Functions (Backend SQLite + Automatic Recovery + Static Fallback)
+  // Auth Functions (Supabase PostgreSQL / Server SQLite + Static Host Fallback only if no /api backend exists)
   const signUp = async (username: string, email: string, pass: string) => {
     const backendOk = await probeBackendHealth(true);
     setBackendReachable(backendOk);
@@ -1611,6 +1633,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (!res.isMissingBackend) {
         return { success: false, error: res.error || 'Registration failed.' };
+      }
+    } else {
+      const diag = getBackendHealthDiagnostics();
+      if (diag?.reachable) {
+        return {
+          success: false,
+          error:
+            diag.error ||
+            'Backend configuration incomplete. Check SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and /supabase/schema.sql.',
+        };
       }
     }
 
@@ -1679,6 +1711,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (!res.isMissingBackend) {
         return { success: false, error: res.error || t('authErrorInvalid') };
+      }
+    } else {
+      const diag = getBackendHealthDiagnostics();
+      if (diag?.reachable) {
+        return {
+          success: false,
+          error:
+            diag.error ||
+            'Backend database is not configured yet. Check SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and /supabase/schema.sql.',
+        };
       }
     }
 
@@ -1890,14 +1932,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setIsPushWorking(true);
     try {
-      // 1. Verify live backend server health (never stay trapped in local-only fallback)
+      // 1. Verify live backend server health
       const backendOk = await probeBackendHealth(true);
       setBackendReachable(backendOk);
+      const diag = getBackendHealthDiagnostics();
       if (!backendOk) {
         const msg =
-          'Backend server (/api/*) is unreachable on this URL. Persistent Market Cap tracking and Web Push require running DEX ON DEMO with server.ts.';
+          diag?.reachable && diag.missingEnv?.length
+            ? `Vercel API reached, but setup is incomplete. Missing env vars: ${diag.missingEnv.join(', ')}. ${diag.error || ''}`
+            : diag?.reachable && diag.error
+            ? diag.error
+            : 'Backend API (/api/*) is unreachable on this URL. Check /api/health and Vercel Serverless deployment.';
         setPushSetupError(msg);
-        addToast('error', 'Backend Unreachable', msg);
+        addToast('error', diag?.reachable ? 'Backend Config Required' : 'Backend Unreachable', msg);
         return { success: false, error: msg };
       }
 

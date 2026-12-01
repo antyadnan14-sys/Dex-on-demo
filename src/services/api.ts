@@ -15,10 +15,23 @@ import {
 const SESSION_TOKEN_KEY = 'dexondemo_session_token_v2';
 const MIGRATED_FLAG_KEY = 'dexondemo_migrated_to_server_v1';
 
-// Tracks whether the Node/Express API backend was confirmed on this host.
+export interface BackendHealthReport {
+  reachable: boolean;
+  ok: boolean;
+  status: number;
+  mode?: string;
+  schemaReady?: boolean;
+  pushReady?: boolean;
+  cronSecretConfigured?: boolean;
+  missingEnv?: string[];
+  error?: string;
+}
+
+// Tracks whether the /api/* backend was confirmed on this host.
 // Never permanently caches `false` so transient network/cold-start errors never lock out `/api/*`.
 let backendAvailableCache: boolean | null = null;
 let lastFailedProbeAt = 0;
+let lastHealthReport: BackendHealthReport | null = null;
 let backendProbePromise: Promise<boolean> | null = null;
 
 export function isBackendKnownAvailable(): boolean | null {
@@ -26,9 +39,14 @@ export function isBackendKnownAvailable(): boolean | null {
   return null;
 }
 
+export function getBackendHealthDiagnostics(): BackendHealthReport | null {
+  return lastHealthReport;
+}
+
 export function resetBackendProbeCache(): void {
   backendAvailableCache = null;
   lastFailedProbeAt = 0;
+  lastHealthReport = null;
 }
 
 export async function probeBackendHealth(force = false): Promise<boolean> {
@@ -46,23 +64,62 @@ export async function probeBackendHealth(force = false): Promise<boolean> {
         headers: { Accept: 'application/json' },
       });
       const hasApiHeader = res.headers.get('X-DexOnDemo-Api') === '1';
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
       let parsed: any = null;
       try {
         parsed = await res.json();
       } catch {
         parsed = null;
       }
-      if (res.ok && (hasApiHeader || (parsed?.ok === true && parsed?.mode === 'sqlite'))) {
+
+      const isJsonApi =
+        hasApiHeader ||
+        (contentType.includes('application/json') && parsed !== null && typeof parsed === 'object');
+
+      if (res.ok && isJsonApi && parsed?.ok === true) {
         backendAvailableCache = true;
         lastFailedProbeAt = 0;
+        lastHealthReport = {
+          reachable: true,
+          ok: true,
+          status: res.status,
+          mode: parsed.mode,
+          schemaReady: parsed.schemaReady !== false,
+          pushReady: Boolean(parsed.pushReady),
+          cronSecretConfigured: Boolean(parsed.cronSecretConfigured),
+          missingEnv: Array.isArray(parsed.missingEnv) ? parsed.missingEnv : [],
+          error: parsed.vapidError || undefined,
+        };
         return true;
       }
+
       backendAvailableCache = false;
       lastFailedProbeAt = Date.now();
+      lastHealthReport = {
+        reachable: isJsonApi,
+        ok: false,
+        status: res.status,
+        mode: parsed?.mode,
+        schemaReady: parsed?.schemaReady,
+        pushReady: parsed?.pushReady,
+        cronSecretConfigured: parsed?.cronSecretConfigured,
+        missingEnv: Array.isArray(parsed?.missingEnv) ? parsed.missingEnv : undefined,
+        error:
+          parsed?.error ||
+          (isJsonApi
+            ? `Backend health check returned HTTP ${res.status}.`
+            : 'Backend API (/api/*) is unreachable on this URL.'),
+      };
       return false;
-    } catch {
+    } catch (err: any) {
       backendAvailableCache = false;
       lastFailedProbeAt = Date.now();
+      lastHealthReport = {
+        reachable: false,
+        ok: false,
+        status: 0,
+        error: err?.message || 'Unable to connect to /api/health.',
+      };
       return false;
     } finally {
       backendProbePromise = null;
@@ -149,10 +206,11 @@ async function apiRequest<T>(
       hasApiHeader || (contentType.includes('application/json') && parsed !== undefined && typeof parsed === 'object');
 
     if (isJsonApiResponse) {
-      backendAvailableCache = true;
-      lastFailedProbeAt = 0;
+      if (res.status !== 503) {
+        backendAvailableCache = true;
+        lastFailedProbeAt = 0;
+      }
     } else if (res.status === 404 || res.status === 405 || contentType.includes('text/html')) {
-      // Static hosting (e.g. Vercel without serverless routes) returns HTML or 404/405 without JSON API payload
       backendAvailableCache = false;
       lastFailedProbeAt = Date.now();
       return {
@@ -160,8 +218,8 @@ async function apiRequest<T>(
         status: res.status,
         isMissingBackend: true,
         error: url.startsWith('/api/tracker')
-          ? 'Persistent backend server (/api/*) is unreachable on this host. Market Cap tracking and Web Push require running DEX ON DEMO with server.ts.'
-          : 'Backend API server is not reachable on this host.',
+          ? 'Backend API (/api/*) is unreachable on this deployment URL. Verify Vercel Serverless Functions and /api/health.'
+          : 'Backend API (/api/*) is not reachable on this host.',
       };
     }
 
