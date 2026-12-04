@@ -1,6 +1,6 @@
 /* DEX ON DEMO Service Worker — PWA & Web Push Market Cap Alerts */
 
-const CACHE_NAME = 'dexondemo-shell-v1';
+const CACHE_NAME = 'dexondemo-shell-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -129,14 +129,16 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if (client.url.startsWith(self.location.origin) && 'focus' in client) {
           return client.focus().then((focused) => {
-            if (focused) {
-              focused.postMessage({
+            const targetClient = focused || client;
+            if (targetClient && 'postMessage' in targetClient) {
+              targetClient.postMessage({
                 type: 'OPEN_TRACKED_TOKEN',
                 tokenAddress,
                 alertId,
+                url: targetUrl,
               });
             }
-            return focused;
+            return targetClient;
           });
         }
       }
@@ -144,6 +146,18 @@ self.addEventListener('notificationclick', (event) => {
         return self.clients.openWindow(targetUrl);
       }
       return undefined;
+    })
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && 'postMessage' in client) {
+          client.postMessage({ type: 'PUSH_SUBSCRIPTION_CHANGED' });
+        }
+      }
     })
   );
 });

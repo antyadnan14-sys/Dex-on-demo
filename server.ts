@@ -1,12 +1,73 @@
 import 'dotenv/config';
+import fs from 'node:fs';
+import module from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
-import path from 'node:path';
-import healthHandler from './api/health.js';
-import cronMonitorHandler from './api/cron/monitor.js';
-import apiIndexHandler from './api/index.js';
-import { getStore } from './lib/backend/store.js';
-import { runTrackerMonitorCycle } from './lib/backend/tracker.js';
+
+function registerTsExtensionFallback(): void {
+  const modAny = module as any;
+
+  if (typeof modAny.registerHooks === 'function') {
+    modAny.registerHooks({
+      resolve(
+        specifier: string,
+        context: { parentURL?: string },
+        nextResolve: (s: string, c: any) => any
+      ) {
+        if (
+          (specifier.startsWith('./') || specifier.startsWith('../')) &&
+          specifier.endsWith('.js') &&
+          context.parentURL?.startsWith('file://') &&
+          !context.parentURL.includes('/node_modules/')
+        ) {
+          const parentDir = path.dirname(fileURLToPath(context.parentURL));
+          const jsPath = path.resolve(parentDir, specifier);
+          if (!fs.existsSync(jsPath)) {
+            const tsPath = jsPath.slice(0, -3) + '.ts';
+            if (fs.existsSync(tsPath)) {
+              return nextResolve(specifier.slice(0, -3) + '.ts', context);
+            }
+          }
+        }
+        return nextResolve(specifier, context);
+      },
+    });
+    return;
+  }
+
+  if (typeof modAny.register === 'function') {
+    const loaderSource = `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import { fileURLToPath } from 'node:url';
+      export async function resolve(specifier, context, nextResolve) {
+        if (
+          (specifier.startsWith('./') || specifier.startsWith('../')) &&
+          specifier.endsWith('.js') &&
+          context.parentURL &&
+          context.parentURL.startsWith('file://') &&
+          !context.parentURL.includes('/node_modules/')
+        ) {
+          const parentDir = path.dirname(fileURLToPath(context.parentURL));
+          const jsPath = path.resolve(parentDir, specifier);
+          if (!fs.existsSync(jsPath)) {
+            const tsPath = jsPath.slice(0, -3) + '.ts';
+            if (fs.existsSync(tsPath)) {
+              return nextResolve(specifier.slice(0, -3) + '.ts', context);
+            }
+          }
+        }
+        return nextResolve(specifier, context);
+      }
+    `;
+    modAny.register(
+      `data:text/javascript;base64,${Buffer.from(loaderSource).toString('base64')}`,
+      import.meta.url
+    );
+  }
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const TRACKER_POLL_INTERVAL_MS = Math.max(
@@ -21,9 +82,21 @@ function adaptHandler(fn: (req: any, res: any) => Promise<void> | void) {
 }
 
 async function startServer() {
-  // Initialize DB store on startup (for local AI Studio preview / self-hosted Node dev)
-  const store = await getStore();
-  console.log(`DEX ON DEMO storage backend initialized in mode: ${store.mode}`);
+  registerTsExtensionFallback();
+
+  const [
+    { default: healthHandler },
+    { default: cronMonitorHandler },
+    { default: apiIndexHandler },
+    { getStore },
+    { runTrackerMonitorCycle },
+  ] = await Promise.all([
+    import('./api/health.js'),
+    import('./api/cron/monitor.js'),
+    import('./api/index.js'),
+    import('./lib/backend/store.js'),
+    import('./lib/backend/tracker.js'),
+  ]);
 
   const app = express();
   app.use(express.json({ limit: '4mb' }));
@@ -54,13 +127,20 @@ async function startServer() {
     );
   });
 
-  // Persistent background monitor runs only in long-lived Node dev/self-hosted process
-  setTimeout(() => {
-    runTrackerMonitorCycle(store, { deadlineMs: 12000 }).catch(() => undefined);
-  }, 4000);
-  setInterval(() => {
-    runTrackerMonitorCycle(store, { deadlineMs: 12000 }).catch(() => undefined);
-  }, TRACKER_POLL_INTERVAL_MS);
+  // Initialize DB store & background monitor without blocking HTTP port binding
+  getStore()
+    .then((store) => {
+      console.log(`DEX ON DEMO storage backend initialized in mode: ${store.mode}`);
+      setTimeout(() => {
+        runTrackerMonitorCycle(store, { deadlineMs: 12000 }).catch(() => undefined);
+      }, 4000);
+      setInterval(() => {
+        runTrackerMonitorCycle(store, { deadlineMs: 12000 }).catch(() => undefined);
+      }, TRACKER_POLL_INTERVAL_MS);
+    })
+    .catch((err) => {
+      console.error('Storage backend warmup warning:', err);
+    });
 }
 
 startServer().catch((err) => {

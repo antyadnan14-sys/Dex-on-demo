@@ -44,7 +44,8 @@ function getPollIntervalMs(): number {
 
 export async function deliverPushNotificationForTrigger(
   store: AppStore,
-  params: PendingTriggerDispatch
+  params: PendingTriggerDispatch,
+  sendFn: typeof webPush.sendNotification = webPush.sendNotification
 ): Promise<{ delivered: number; failed: number }> {
   const subs = await store.listActivePushSubscriptions(params.userId);
   const timeStr = new Date(params.triggeredAt).toLocaleTimeString('en-US', {
@@ -53,8 +54,16 @@ export async function deliverPushNotificationForTrigger(
     timeZone: 'UTC',
   });
   const verb = params.direction === 'rises_to' ? 'reached' : 'dropped to';
-  const title = 'DEX ON DEMO 🚀';
-  const body = `${params.tokenSymbol} ${verb} your ${formatCompactUsd(params.targetMarketCapUsd)} Market Cap target!\nTarget: ${formatFullUsd(params.targetMarketCapUsd)} | Current: ${formatFullUsd(params.triggeredMarketCapUsd)} • ${timeStr} UTC`;
+  const hasDistinctName =
+    Boolean(params.tokenName) &&
+    params.tokenName.trim().toLowerCase() !== params.tokenSymbol.trim().toLowerCase();
+  const tokenLabel = hasDistinctName
+    ? `${params.tokenName} ($${params.tokenSymbol})`
+    : `$${params.tokenSymbol}`;
+  const compactTarget = formatCompactUsd(params.targetMarketCapUsd);
+
+  const title = `${tokenLabel} hit ${compactTarget} MC • DEX ON DEMO`;
+  const body = `${tokenLabel} ${verb} your ${compactTarget} Market Cap target (${formatFullUsd(params.targetMarketCapUsd)}). Current MC: ${formatFullUsd(params.triggeredMarketCapUsd)} • ${timeStr} UTC`;
 
   const payloadJson = JSON.stringify({
     title,
@@ -63,8 +72,9 @@ export async function deliverPushNotificationForTrigger(
     badge: '/pwa-192x192.png',
     tag: `dexondemo-alert-${params.triggeredAlertId}`,
     data: {
-      url: `/?tab=tracker&token=${encodeURIComponent(params.tokenAddress)}`,
+      url: `/?tab=tracker&token=${encodeURIComponent(params.tokenAddress)}&alert=${encodeURIComponent(params.alertId)}`,
       tokenAddress: params.tokenAddress,
+      tokenSymbol: params.tokenSymbol,
       alertId: params.alertId,
       triggeredAlertId: params.triggeredAlertId,
       targetMarketCapUsd: params.targetMarketCapUsd,
@@ -94,7 +104,7 @@ export async function deliverPushNotificationForTrigger(
       params.alertId,
       params.triggeredAlertId,
       'no_subscription',
-      'Alert triggered (push not enabled on device)'
+      'No active device push subscription'
     );
     return { delivered: 0, failed: 0 };
   }
@@ -130,11 +140,12 @@ export async function deliverPushNotificationForTrigger(
 
   let deliveredCount = 0;
   let failedCount = 0;
+  let lastErrorMsg = '';
 
   for (const sub of subs) {
     const logId = 'log_' + Date.now() + '_' + crypto.randomBytes(3).toString('hex');
     try {
-      const pushRes = await webPush.sendNotification(
+      const pushRes = await sendFn(
         {
           endpoint: String(sub.endpoint),
           keys: {
@@ -143,7 +154,16 @@ export async function deliverPushNotificationForTrigger(
           },
         },
         payloadJson,
-        { TTL: 3600 }
+        {
+          TTL: 3600,
+          urgency: 'high',
+          timeout: 5000,
+          vapidDetails: {
+            subject: vapid.subject,
+            publicKey: vapid.publicKey,
+            privateKey: vapid.privateKey,
+          },
+        }
       );
       deliveredCount++;
       await store.markSubscriptionSuccess(String(sub.id), Date.now());
@@ -165,6 +185,7 @@ export async function deliverPushNotificationForTrigger(
     } catch (err: any) {
       const statusCode = Number(err?.statusCode || 0);
       const errMsg = String(err?.body || err?.message || 'Push send error').slice(0, 240);
+      lastErrorMsg = statusCode ? `HTTP ${statusCode}: ${errMsg}` : errMsg;
       failedCount++;
 
       if (statusCode === 404 || statusCode === 410) {
@@ -185,7 +206,7 @@ export async function deliverPushNotificationForTrigger(
           createdAt: Date.now(),
         });
       } else {
-        await store.markSubscriptionError(String(sub.id), errMsg);
+        await store.markSubscriptionError(String(sub.id), lastErrorMsg);
         await store.insertDeliveryLog({
           id: logId,
           userId: params.userId,
@@ -212,8 +233,12 @@ export async function deliverPushNotificationForTrigger(
       ? 'partial'
       : 'failed';
   const summary =
-    deliveredCount > 0
+    deliveredCount > 0 && failedCount === 0
       ? `Delivered to ${deliveredCount} device(s)`
+      : deliveredCount > 0
+      ? `Delivered to ${deliveredCount}, failed ${failedCount}`
+      : lastErrorMsg
+      ? `Failed: ${lastErrorMsg.slice(0, 100)}`
       : `Delivery failed (${failedCount} endpoint(s))`;
 
   await store.updateAlertNotificationStatus(
@@ -261,18 +286,7 @@ export async function evaluateAlertsForTrackedToken(
         : null;
     const alreadyPassed = Boolean(alert.already_passed_at_creation);
 
-    if (prevMc === null || !Number.isFinite(prevMc) || prevMc <= 0) {
-      const passedNow =
-        (direction === 'rises_to' && currMc >= target) ||
-        (direction === 'falls_to' && currMc <= target);
-      await store.updateAlertObservation(String(alert.id), {
-        lastObservedMarketCapUsd: currMc,
-        alreadyPassedAtCreation: passedNow,
-        updatedAt: now,
-      });
-      continue;
-    }
-
+    // Explicitly waiting for a pullback before triggering again
     if (alreadyPassed) {
       const movedToUntriggeredSide =
         (direction === 'rises_to' && currMc < target) ||
@@ -285,9 +299,28 @@ export async function evaluateAlertsForTrackedToken(
       continue;
     }
 
+    const meetsTargetNow =
+      (direction === 'rises_to' && currMc >= target) ||
+      (direction === 'falls_to' && currMc <= target);
+
+    // First monitoring cycle when no prior observation existed: trigger if already reached, otherwise seed baseline
+    if (prevMc === null || !Number.isFinite(prevMc) || prevMc <= 0) {
+      if (!meetsTargetNow) {
+        await store.updateAlertObservation(String(alert.id), {
+          lastObservedMarketCapUsd: currMc,
+          alreadyPassedAtCreation: false,
+          updatedAt: now,
+        });
+        continue;
+      }
+    }
+
     const crossed =
-      (direction === 'rises_to' && prevMc < target && currMc >= target) ||
-      (direction === 'falls_to' && prevMc > target && currMc <= target);
+      prevMc !== null && Number.isFinite(prevMc) && prevMc > 0
+        ? (direction === 'rises_to' && prevMc < target && currMc >= target) ||
+          (direction === 'falls_to' && prevMc > target && currMc <= target) ||
+          meetsTargetNow
+        : meetsTargetNow;
 
     if (crossed) {
       const trigId = 'trig_' + now + '_' + crypto.randomBytes(3).toString('hex');
@@ -333,6 +366,29 @@ export async function evaluateAlertsForTrackedToken(
 
 let inFlightGlobalCycle: Promise<MonitorCycleSummary> | null = null;
 
+async function persistCycleMetrics(
+  store: AppStore,
+  metrics: {
+    finishedAt: number;
+    status: 'idle' | 'ok' | 'rate_limited' | 'error';
+    checkedTokens: number;
+    triggeredAlerts: number;
+    deliveredPush: number;
+    failedPush: number;
+    durationMs: number;
+  }
+): Promise<void> {
+  await Promise.all([
+    store.setAppState('last_tracker_cycle_at', String(metrics.finishedAt)),
+    store.setAppState('last_tracker_cycle_status', metrics.status),
+    store.setAppState('last_tracker_cycle_checked', String(metrics.checkedTokens)),
+    store.setAppState('last_tracker_cycle_triggered', String(metrics.triggeredAlerts)),
+    store.setAppState('last_tracker_cycle_delivered', String(metrics.deliveredPush)),
+    store.setAppState('last_tracker_cycle_failed', String(metrics.failedPush)),
+    store.setAppState('last_tracker_cycle_duration_ms', String(metrics.durationMs)),
+  ]).catch(() => undefined);
+}
+
 export async function runTrackerMonitorCycle(
   store: AppStore,
   options?: {
@@ -371,11 +427,17 @@ export async function runTrackerMonitorCycle(
 
       const activeTokens = await store.listActiveTrackedTokens(options?.filterUserId);
       if (activeTokens.length === 0) {
-        const now = Date.now();
-        await Promise.all([
-          store.setAppState('last_tracker_cycle_at', String(now)),
-          store.setAppState('last_tracker_cycle_status', 'ok'),
-        ]);
+        const finishedAt = Date.now();
+        const durationMs = finishedAt - startedAt;
+        await persistCycleMetrics(store, {
+          finishedAt,
+          status: 'ok',
+          checkedTokens: 0,
+          triggeredAlerts: 0,
+          deliveredPush: 0,
+          failedPush: 0,
+          durationMs,
+        });
         return {
           ok: true,
           checkedTokens: 0,
@@ -384,7 +446,7 @@ export async function runTrackerMonitorCycle(
           deliveredPush: 0,
           failedPush: 0,
           cycleStatus: 'ok',
-          durationMs: Date.now() - startedAt,
+          durationMs,
         };
       }
 
@@ -398,12 +460,6 @@ export async function runTrackerMonitorCycle(
       } else if (fetchResult.apiError && fetchResult.snapshots.size === 0) {
         cycleStatus = 'error';
       }
-
-      const cycleFinishedAt = Date.now();
-      await Promise.all([
-        store.setAppState('last_tracker_cycle_at', String(cycleFinishedAt)),
-        store.setAppState('last_tracker_cycle_status', cycleStatus),
-      ]);
 
       let updatedTokens = 0;
       const allPendingDispatches: PendingTriggerDispatch[] = [];
@@ -458,6 +514,18 @@ export async function runTrackerMonitorCycle(
         failedPush += pushResult.failed;
       }
 
+      const finishedAt = Date.now();
+      const durationMs = finishedAt - startedAt;
+      await persistCycleMetrics(store, {
+        finishedAt,
+        status: cycleStatus,
+        checkedTokens: activeTokens.length,
+        triggeredAlerts: allPendingDispatches.length,
+        deliveredPush,
+        failedPush,
+        durationMs,
+      });
+
       return {
         ok: true,
         checkedTokens: activeTokens.length,
@@ -466,11 +534,21 @@ export async function runTrackerMonitorCycle(
         deliveredPush,
         failedPush,
         cycleStatus,
-        durationMs: Date.now() - startedAt,
+        durationMs,
       };
     } catch (err) {
       console.error('Tracker monitor cycle error:', err);
-      await store.setAppState('last_tracker_cycle_status', 'error').catch(() => undefined);
+      const finishedAt = Date.now();
+      const durationMs = finishedAt - startedAt;
+      await persistCycleMetrics(store, {
+        finishedAt,
+        status: 'error',
+        checkedTokens: 0,
+        triggeredAlerts: 0,
+        deliveredPush: 0,
+        failedPush: 0,
+        durationMs,
+      });
       return {
         ok: false,
         checkedTokens: 0,
@@ -479,7 +557,7 @@ export async function runTrackerMonitorCycle(
         deliveredPush: 0,
         failedPush: 0,
         cycleStatus: 'error',
-        durationMs: Date.now() - startedAt,
+        durationMs,
       };
     }
   };
@@ -499,19 +577,72 @@ export async function getTrackerStatePayload(store: AppStore, userId: string) {
     store.getTrackerStateData(userId),
     getVapidConfig(store),
   ]);
+
+  const userDeliveredCount = state.deliveryLogs.filter((l) => l.status === 'delivered').length;
+  const userFailedCount = state.deliveryLogs.filter(
+    (l) => l.status === 'failed' || l.status === 'expired_removed'
+  ).length;
+
   return {
     trackedTokens: state.trackedTokens,
     alerts: state.alerts,
     triggeredAlerts: state.triggeredAlerts,
     deliveryLogs: state.deliveryLogs,
-    pushSubscriptionCount: state.activeEndpoints.length,
-    activeEndpoints: state.activeEndpoints,
+    pushSubscriptionCount: state.activePushSubscriptionsCount,
+    activeEndpointHashes: state.activeEndpointHashes,
     monitorConfig: {
       pollIntervalMs: getPollIntervalMs(),
       lastCycleAt: state.lastCycleAt,
       lastCycleStatus: state.lastCycleStatus,
+      lastCycleCheckedTokens: state.lastCycleCheckedTokens,
+      lastCycleTriggeredAlerts: state.lastCycleTriggeredAlerts,
+      lastCycleDeliveredPush: state.lastCycleDeliveredPush,
+      lastCycleFailedPush: state.lastCycleFailedPush,
+      lastCycleDurationMs: state.lastCycleDurationMs,
+      userDeliveredCount,
+      userFailedCount,
       vapidSource: vapid.source,
+      vapidConfigured: vapid.configured,
+      cronConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
       executionMode: process.env.VERCEL === '1' ? 'vercel-cron' : 'server-interval',
     },
+  };
+}
+
+export async function getTrackerDiagnosticsPayload(store: AppStore, userId: string) {
+  const [state, vapid] = await Promise.all([
+    store.getTrackerStateData(userId),
+    getVapidConfig(store),
+  ]);
+
+  const deliveredCount = state.deliveryLogs.filter((l) => l.status === 'delivered').length;
+  const failedCount = state.deliveryLogs.filter(
+    (l) => l.status === 'failed' || l.status === 'expired_removed'
+  ).length;
+  const noSubCount = state.deliveryLogs.filter((l) => l.status === 'no_subscription').length;
+
+  return {
+    lastCycleAt: state.lastCycleAt,
+    lastCycleStatus: state.lastCycleStatus,
+    checkedTokensCount: state.lastCycleCheckedTokens,
+    alertsTriggeredCount: state.lastCycleTriggeredAlerts,
+    notificationsDeliveredCount: state.lastCycleDeliveredPush,
+    notificationsFailedCount: state.lastCycleFailedPush,
+    lastCycleDurationMs: state.lastCycleDurationMs,
+    activePushSubscriptionsCount: state.activePushSubscriptionsCount,
+    userTotals: {
+      trackedTokens: state.trackedTokens.length,
+      activeAlerts: state.alerts.filter((a) => a.status === 'active').length,
+      triggeredAlerts: state.triggeredAlerts.length,
+      deliveredNotifications: deliveredCount,
+      failedNotifications: failedCount,
+      noSubscriptionEvents: noSubCount,
+      activePushSubscriptions: state.activePushSubscriptionsCount,
+    },
+    executionMode: process.env.VERCEL === '1' ? 'vercel-cron' : 'server-interval',
+    pollIntervalMs: getPollIntervalMs(),
+    vapidConfigured: vapid.configured,
+    cronConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+    generatedAt: Date.now(),
   };
 }

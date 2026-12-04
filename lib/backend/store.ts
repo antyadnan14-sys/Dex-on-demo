@@ -302,10 +302,20 @@ export interface AppStore {
     alerts: ReturnType<typeof serializeMarketCapAlert>[];
     triggeredAlerts: ReturnType<typeof serializeTriggeredAlert>[];
     deliveryLogs: ReturnType<typeof serializeDeliveryLog>[];
-    activeEndpoints: string[];
+    activeEndpointHashes: string[];
+    activePushSubscriptionsCount: number;
     lastCycleAt: number | null;
     lastCycleStatus: 'idle' | 'ok' | 'rate_limited' | 'error';
+    lastCycleCheckedTokens: number;
+    lastCycleTriggeredAlerts: number;
+    lastCycleDeliveredPush: number;
+    lastCycleFailedPush: number;
+    lastCycleDurationMs: number | null;
   }>;
+}
+
+export function hashPushEndpoint(endpoint: string): string {
+  return crypto.createHash('sha256').update(endpoint.trim()).digest('hex').slice(0, 16);
 }
 
 const INITIAL_ANNOUNCEMENTS = [
@@ -1840,7 +1850,17 @@ class SupabaseStore implements AppStore {
   }
 
   async getTrackerStateData(userId: string) {
-    const [tokensRes, alertsRes, triggeredRes, logsRes, subsRes, lastAtStr, lastStatusStr] =
+    const stateKeys = [
+      'last_tracker_cycle_at',
+      'last_tracker_cycle_status',
+      'last_tracker_cycle_checked',
+      'last_tracker_cycle_triggered',
+      'last_tracker_cycle_delivered',
+      'last_tracker_cycle_failed',
+      'last_tracker_cycle_duration_ms',
+    ];
+
+    const [tokensRes, alertsRes, triggeredRes, logsRes, subsRes, appStateRes] =
       await Promise.all([
         this.client
           .from('tracked_tokens')
@@ -1870,8 +1890,7 @@ class SupabaseStore implements AppStore {
           .eq('user_id', userId)
           .eq('is_active', true)
           .order('updated_at', { ascending: false }),
-        this.getAppState('last_tracker_cycle_at'),
-        this.getAppState('last_tracker_cycle_status'),
+        this.client.from('app_state').select('key, value').in('key', stateKeys),
       ]);
 
     const tokens = assertOk(tokensRes) || [];
@@ -1879,21 +1898,39 @@ class SupabaseStore implements AppStore {
     const triggered = assertOk(triggeredRes) || [];
     const logs = assertOk(logsRes) || [];
     const subs = assertOk(subsRes) || [];
+    const stateRows = (!appStateRes.error && appStateRes.data) || [];
+    const stateMap = new Map<string, string>(
+      stateRows.map((r: any) => [String(r.key), String(r.value ?? '')])
+    );
 
+    const lastAtStr = stateMap.get('last_tracker_cycle_at') || null;
+    const lastStatusStr = stateMap.get('last_tracker_cycle_status') || null;
     const lastCycleAt = lastAtStr ? Number(lastAtStr) : null;
     const statusVal =
       lastStatusStr === 'ok' || lastStatusStr === 'rate_limited' || lastStatusStr === 'error'
         ? lastStatusStr
         : 'idle';
+    const parseNonNeg = (k: string): number => {
+      const n = Number(stateMap.get(k) || 0);
+      return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+    };
+    const rawDur = stateMap.get('last_tracker_cycle_duration_ms');
+    const parsedDur = rawDur ? Number(rawDur) : NaN;
 
     return {
       trackedTokens: tokens.map(serializeTrackedToken),
       alerts: alerts.map(serializeMarketCapAlert),
       triggeredAlerts: triggered.map(serializeTriggeredAlert),
       deliveryLogs: logs.map(serializeDeliveryLog),
-      activeEndpoints: subs.map((s: any) => String(s.endpoint)),
+      activeEndpointHashes: subs.map((s: any) => hashPushEndpoint(String(s.endpoint))),
+      activePushSubscriptionsCount: subs.length,
       lastCycleAt: lastCycleAt && Number.isFinite(lastCycleAt) ? lastCycleAt : null,
       lastCycleStatus: statusVal as 'idle' | 'ok' | 'rate_limited' | 'error',
+      lastCycleCheckedTokens: parseNonNeg('last_tracker_cycle_checked'),
+      lastCycleTriggeredAlerts: parseNonNeg('last_tracker_cycle_triggered'),
+      lastCycleDeliveredPush: parseNonNeg('last_tracker_cycle_delivered'),
+      lastCycleFailedPush: parseNonNeg('last_tracker_cycle_failed'),
+      lastCycleDurationMs: Number.isFinite(parsedDur) && parsedDur >= 0 ? Math.floor(parsedDur) : null,
     };
   }
 }
@@ -1911,15 +1948,24 @@ class SqliteStore implements AppStore {
 
   static async openLocal(): Promise<SqliteStore> {
     const fs = await import('node:fs');
+    const os = await import('node:os');
     const path = await import('node:path');
     const { DatabaseSync } = await import('node:sqlite');
 
-    const dataDir = path.resolve(process.cwd(), '.data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
+    let dataDir = path.resolve(process.cwd(), '.data');
+    let db: InstanceType<typeof DatabaseSync>;
+    try {
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+      db = new DatabaseSync(path.join(dataDir, 'dexondemo.db'));
+    } catch {
+      dataDir = path.join(os.tmpdir(), 'dexondemo-data');
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+      db = new DatabaseSync(path.join(dataDir, 'dexondemo.db'));
     }
-    const dbPath = path.join(dataDir, 'dexondemo.db');
-    const db = new DatabaseSync(dbPath);
 
     db.exec(`
       PRAGMA journal_mode = WAL;
@@ -3422,22 +3468,52 @@ class SqliteStore implements AppStore {
         'SELECT endpoint FROM notification_subscriptions WHERE user_id = ? AND is_active = 1 ORDER BY updated_at DESC'
       )
       .all(userId) as Array<{ endpoint: string }>;
-    const lastAtStr = await this.getAppState('last_tracker_cycle_at');
-    const lastStatusStr = await this.getAppState('last_tracker_cycle_status');
+
+    const stateRows = this.db
+      .prepare(
+        `SELECT key, value FROM app_state WHERE key IN (
+          'last_tracker_cycle_at',
+          'last_tracker_cycle_status',
+          'last_tracker_cycle_checked',
+          'last_tracker_cycle_triggered',
+          'last_tracker_cycle_delivered',
+          'last_tracker_cycle_failed',
+          'last_tracker_cycle_duration_ms'
+        )`
+      )
+      .all() as Array<{ key: string; value: string }>;
+    const stateMap = new Map<string, string>(
+      stateRows.map((r) => [String(r.key), String(r.value ?? '')])
+    );
+
+    const lastAtStr = stateMap.get('last_tracker_cycle_at') || null;
+    const lastStatusStr = stateMap.get('last_tracker_cycle_status') || null;
     const lastCycleAt = lastAtStr ? Number(lastAtStr) : null;
     const statusVal =
       lastStatusStr === 'ok' || lastStatusStr === 'rate_limited' || lastStatusStr === 'error'
         ? lastStatusStr
         : 'idle';
+    const parseNonNeg = (k: string): number => {
+      const n = Number(stateMap.get(k) || 0);
+      return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+    };
+    const rawDur = stateMap.get('last_tracker_cycle_duration_ms');
+    const parsedDur = rawDur ? Number(rawDur) : NaN;
 
     return {
       trackedTokens,
       alerts,
       triggeredAlerts,
       deliveryLogs,
-      activeEndpoints: subs.map((s) => String(s.endpoint)),
+      activeEndpointHashes: subs.map((s) => hashPushEndpoint(String(s.endpoint))),
+      activePushSubscriptionsCount: subs.length,
       lastCycleAt: lastCycleAt && Number.isFinite(lastCycleAt) ? lastCycleAt : null,
       lastCycleStatus: statusVal as 'idle' | 'ok' | 'rate_limited' | 'error',
+      lastCycleCheckedTokens: parseNonNeg('last_tracker_cycle_checked'),
+      lastCycleTriggeredAlerts: parseNonNeg('last_tracker_cycle_triggered'),
+      lastCycleDeliveredPush: parseNonNeg('last_tracker_cycle_delivered'),
+      lastCycleFailedPush: parseNonNeg('last_tracker_cycle_failed'),
+      lastCycleDurationMs: Number.isFinite(parsedDur) && parsedDur >= 0 ? Math.floor(parsedDur) : null,
     };
   }
 }

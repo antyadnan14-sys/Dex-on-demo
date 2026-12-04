@@ -25,7 +25,13 @@ export function resetVapidCache(): void {
 export async function getVapidConfig(secretStore?: SecretReaderWriter): Promise<VapidResolution> {
   const envPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
   const envPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
-  const subject = (process.env.VAPID_SUBJECT || 'mailto:alerts@dexondemo.app').trim();
+  const rawSubject = (process.env.VAPID_SUBJECT || 'mailto:alerts@dexondemo.app').trim();
+  const subject =
+    rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')
+      ? rawSubject
+      : rawSubject.includes('@')
+      ? `mailto:${rawSubject}`
+      : 'mailto:alerts@dexondemo.app';
 
   if (envPublic && envPrivate) {
     try {

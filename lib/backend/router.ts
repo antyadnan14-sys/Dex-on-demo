@@ -18,8 +18,13 @@ import {
 } from './crypto.js';
 import { getVapidConfig, webPush } from './vapid.js';
 import { fetchServerSolPrice, fetchTrackerMarketSnapshots } from './market.js';
-import { getStore, type AppStore } from './store.js';
-import { getTrackerStatePayload, runTrackerMonitorCycle } from './tracker.js';
+import { getStore, hashPushEndpoint, type AppStore } from './store.js';
+import {
+  deliverPushNotificationForTrigger,
+  getTrackerDiagnosticsPayload,
+  getTrackerStatePayload,
+  runTrackerMonitorCycle,
+} from './tracker.js';
 import type { AlertDirection } from './types.js';
 
 async function handleAuthRoutes(
@@ -553,12 +558,12 @@ async function handleTrackerRoutes(
     });
 
     const subs = await store.listActivePushSubscriptions(authUser.id);
-    const activeEndpoints = subs.map((s) => String(s.endpoint));
+    const activeEndpointHashes = subs.map((s) => hashPushEndpoint(String(s.endpoint)));
     sendJson(res, 200, {
       success: true,
-      endpoint,
-      pushSubscriptionCount: activeEndpoints.length,
-      activeEndpoints,
+      endpointHash: hashPushEndpoint(endpoint),
+      pushSubscriptionCount: activeEndpointHashes.length,
+      activeEndpointHashes,
     });
     return;
   }
@@ -569,11 +574,11 @@ async function handleTrackerRoutes(
     await store.deletePushSubscriptions(authUser.id, endpoint || undefined);
 
     const subs = await store.listActivePushSubscriptions(authUser.id);
-    const activeEndpoints = subs.map((s) => String(s.endpoint));
+    const activeEndpointHashes = subs.map((s) => hashPushEndpoint(String(s.endpoint)));
     sendJson(res, 200, {
       success: true,
-      pushSubscriptionCount: activeEndpoints.length,
-      activeEndpoints,
+      pushSubscriptionCount: activeEndpointHashes.length,
+      activeEndpointHashes,
     });
     return;
   }
@@ -592,6 +597,7 @@ async function handleTrackerRoutes(
 
     const body = await readJsonBody(req);
     const preferredEndpoint = String(body?.endpoint || '').trim();
+    const preferredHash = String(body?.endpointHash || '').trim();
     const subs = await store.listActivePushSubscriptions(authUser.id);
 
     if (subs.length === 0) {
@@ -605,10 +611,12 @@ async function handleTrackerRoutes(
     const targetSubs =
       preferredEndpoint && subs.some((s) => String(s.endpoint) === preferredEndpoint)
         ? subs.filter((s) => String(s.endpoint) === preferredEndpoint)
+        : preferredHash && subs.some((s) => hashPushEndpoint(String(s.endpoint)) === preferredHash)
+        ? subs.filter((s) => hashPushEndpoint(String(s.endpoint)) === preferredHash)
         : subs;
 
-    const title = 'DEX ON DEMO 🚀';
-    const notifBody = `Test Market Cap Alert verified for @${authUser.username}! Background Web Push delivery is active.`;
+    const title = 'DEX ON DEMO • Test Market Cap Alert';
+    const notifBody = `Test Market Cap notification verified for @${authUser.username}. Background Web Push delivery is active.`;
     const payloadJson = JSON.stringify({
       title,
       body: notifBody,
@@ -635,7 +643,16 @@ async function handleTrackerRoutes(
             keys: { p256dh: String(sub.p256dh), auth: String(sub.auth) },
           },
           payloadJson,
-          { TTL: 300 }
+          {
+            TTL: 300,
+            urgency: 'high',
+            timeout: 5000,
+            vapidDetails: {
+              subject: vapid.subject,
+              publicKey: vapid.publicKey,
+              privateKey: vapid.privateKey,
+            },
+          }
         );
         delivered++;
         await store.markSubscriptionSuccess(String(sub.id), Date.now());
@@ -725,6 +742,12 @@ async function handleTrackerRoutes(
   if (s0 === 'state' && req.method === 'GET') {
     const state = await getTrackerStatePayload(store, authUser.id);
     sendJson(res, 200, state);
+    return;
+  }
+
+  if (s0 === 'diagnostics' && !s1 && req.method === 'GET') {
+    const diag = await getTrackerDiagnosticsPayload(store, authUser.id);
+    sendJson(res, 200, diag);
     return;
   }
 
@@ -827,6 +850,8 @@ async function handleTrackerRoutes(
     const targetMc = Number(body?.targetMarketCapUsd);
     const direction: AlertDirection =
       body?.direction === 'falls_to' ? 'falls_to' : 'rises_to';
+    const alreadyMetMode: 'trigger_now' | 'wait_for_recross' =
+      body?.alreadyMetMode === 'wait_for_recross' ? 'wait_for_recross' : 'trigger_now';
 
     if (!trackedTokenId || !Number.isFinite(targetMc) || targetMc <= 0) {
       sendJson(res, 400, {
@@ -835,10 +860,37 @@ async function handleTrackerRoutes(
       return;
     }
 
-    const tokenRow = await store.getTrackedTokenById(trackedTokenId, authUser.id);
+    let tokenRow = await store.getTrackedTokenById(trackedTokenId, authUser.id);
     if (!tokenRow) {
       sendJson(res, 404, { error: 'Tracked token not found.' });
       return;
+    }
+
+    if (tokenRow.market_cap_source !== 'marketCap' || !tokenRow.current_market_cap_usd) {
+      const fresh = await fetchTrackerMarketSnapshots([String(tokenRow.token_address)], store);
+      const snap = fresh.snapshots.get(String(tokenRow.token_address).toLowerCase());
+      if (snap && snap.marketCapSource === 'marketCap' && snap.marketCapUsd > 0) {
+        await store.updateTrackedTokenMarket(
+          String(tokenRow.id),
+          {
+            tokenName: snap.name || String(tokenRow.token_name),
+            tokenSymbol: snap.symbol || String(tokenRow.token_symbol),
+            tokenLogo: snap.logoUrl || String(tokenRow.token_logo),
+            currentMarketCapUsd: snap.marketCapUsd,
+            fdvUsd: snap.fdvUsd,
+            marketCapSource: snap.marketCapSource,
+            priceUsd: snap.priceUsd,
+            priceSol: snap.priceSol,
+            liquidityUsd: snap.liquidityUsd,
+            volume24hUsd: snap.volume24hUsd,
+            priceChange24h: snap.priceChange24h,
+            dataStatus: 'live',
+            lastMarketDataAt: snap.fetchedAt,
+          },
+          Date.now()
+        );
+        tokenRow = (await store.getTrackedTokenById(trackedTokenId, authUser.id)) || tokenRow;
+      }
     }
 
     const currMc = Number(tokenRow.current_market_cap_usd || 0);
@@ -852,6 +904,7 @@ async function handleTrackerRoutes(
 
     const now = Date.now();
     const alertId = 'alt_' + now + '_' + crypto.randomBytes(3).toString('hex');
+    const shouldTriggerImmediately = Boolean(hasValidMc && alreadyPassed && alreadyMetMode === 'trigger_now');
 
     await store.createMarketCapAlert({
       id: alertId,
@@ -862,13 +915,55 @@ async function handleTrackerRoutes(
       tokenSymbol: String(tokenRow.token_symbol),
       targetMarketCapUsd: targetMc,
       direction,
-      alreadyPassedAtCreation: alreadyPassed,
+      alreadyPassedAtCreation: shouldTriggerImmediately ? false : alreadyPassed,
       lastObservedMarketCapUsd: hasValidMc ? currMc : null,
       now,
     });
 
+    let triggeredImmediately = false;
+    let pushResult: { delivered: number; failed: number } | undefined;
+
+    if (shouldTriggerImmediately) {
+      const trigId = 'trig_' + now + '_' + crypto.randomBytes(3).toString('hex');
+      const trigOk = await store.tryTriggerAlert(alertId, currMc, now, {
+        id: trigId,
+        alertId,
+        userId: authUser.id,
+        trackedTokenId: String(tokenRow.id),
+        tokenAddress: String(tokenRow.token_address),
+        tokenName: String(tokenRow.token_name),
+        tokenSymbol: String(tokenRow.token_symbol),
+        targetMarketCapUsd: targetMc,
+        direction,
+        triggeredMarketCapUsd: currMc,
+        triggeredAt: now,
+      });
+      if (trigOk) {
+        triggeredImmediately = true;
+        pushResult = await deliverPushNotificationForTrigger(store, {
+          userId: authUser.id,
+          alertId,
+          triggeredAlertId: trigId,
+          tokenAddress: String(tokenRow.token_address),
+          tokenName: String(tokenRow.token_name),
+          tokenSymbol: String(tokenRow.token_symbol),
+          tokenLogo: String(tokenRow.token_logo || ''),
+          targetMarketCapUsd: targetMc,
+          triggeredMarketCapUsd: currMc,
+          direction,
+          triggeredAt: now,
+        });
+      }
+    }
+
     const state = await getTrackerStatePayload(store, authUser.id);
-    sendJson(res, 201, { alertId, alreadyPassed, ...state });
+    sendJson(res, 201, {
+      alertId,
+      alreadyPassed,
+      triggeredImmediately,
+      pushResult,
+      ...state,
+    });
     return;
   }
 
@@ -904,6 +999,63 @@ async function handleTrackerRoutes(
         : 'rises_to';
 
     const requestedAction = String(body?.action || '');
+    const meetsTargetNow =
+      hasValidMc &&
+      ((nextDirection === 'rises_to' && currMc >= nextTarget) ||
+        (nextDirection === 'falls_to' && currMc <= nextTarget));
+
+    if (requestedAction === 'trigger_now') {
+      const now = Date.now();
+      await store.updateMarketCapAlertFields(s1, authUser.id, {
+        targetMarketCapUsd: nextTarget,
+        direction: nextDirection,
+        status: 'active',
+        alreadyPassedAtCreation: false,
+        lastObservedMarketCapUsd: hasValidMc ? currMc : null,
+        updatedAt: now,
+      });
+
+      let triggeredImmediately = false;
+      let pushResult: { delivered: number; failed: number } | undefined;
+
+      if (meetsTargetNow && tokenRow) {
+        const trigId = 'trig_' + now + '_' + crypto.randomBytes(3).toString('hex');
+        const trigOk = await store.tryTriggerAlert(s1, currMc, now, {
+          id: trigId,
+          alertId: s1,
+          userId: authUser.id,
+          trackedTokenId: String(tokenRow.id),
+          tokenAddress: String(tokenRow.token_address),
+          tokenName: String(tokenRow.token_name),
+          tokenSymbol: String(tokenRow.token_symbol),
+          targetMarketCapUsd: nextTarget,
+          direction: nextDirection,
+          triggeredMarketCapUsd: currMc,
+          triggeredAt: now,
+        });
+        if (trigOk) {
+          triggeredImmediately = true;
+          pushResult = await deliverPushNotificationForTrigger(store, {
+            userId: authUser.id,
+            alertId: s1,
+            triggeredAlertId: trigId,
+            tokenAddress: String(tokenRow.token_address),
+            tokenName: String(tokenRow.token_name),
+            tokenSymbol: String(tokenRow.token_symbol),
+            tokenLogo: String(tokenRow.token_logo || ''),
+            targetMarketCapUsd: nextTarget,
+            triggeredMarketCapUsd: currMc,
+            direction: nextDirection,
+            triggeredAt: now,
+          });
+        }
+      }
+
+      const state = await getTrackerStatePayload(store, authUser.id);
+      sendJson(res, 200, { triggeredImmediately, pushResult, ...state });
+      return;
+    }
+
     let nextStatus = String(existing.status) as 'active' | 'triggered' | 'paused';
     let nextAlreadyPassed = Boolean(existing.already_passed_at_creation);
     let nextLastObserved =
@@ -914,10 +1066,7 @@ async function handleTrackerRoutes(
 
     if (requestedAction === 'rearm') {
       nextStatus = 'active';
-      nextAlreadyPassed =
-        hasValidMc &&
-        ((nextDirection === 'rises_to' && currMc >= nextTarget) ||
-          (nextDirection === 'falls_to' && currMc <= nextTarget));
+      nextAlreadyPassed = meetsTargetNow;
       nextLastObserved = hasValidMc ? currMc : null;
     } else if (requestedAction === 'pause') {
       if (existing.status === 'active') nextStatus = 'paused';
@@ -925,16 +1074,11 @@ async function handleTrackerRoutes(
       if (existing.status === 'paused') {
         nextStatus = 'active';
         nextLastObserved = hasValidMc ? currMc : nextLastObserved;
-        nextAlreadyPassed =
-          hasValidMc &&
-          ((nextDirection === 'rises_to' && currMc >= nextTarget) ||
-            (nextDirection === 'falls_to' && currMc <= nextTarget));
+        nextAlreadyPassed = meetsTargetNow;
       }
     } else if (body?.targetMarketCapUsd !== undefined || body?.direction !== undefined) {
-      nextAlreadyPassed =
-        hasValidMc &&
-        ((nextDirection === 'rises_to' && currMc >= nextTarget) ||
-          (nextDirection === 'falls_to' && currMc <= nextTarget));
+      const waitMode = body?.alreadyMetMode === 'wait_for_recross';
+      nextAlreadyPassed = waitMode ? meetsTargetNow : false;
       nextLastObserved = hasValidMc ? currMc : null;
     }
 

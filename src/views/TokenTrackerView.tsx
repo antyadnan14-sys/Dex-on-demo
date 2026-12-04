@@ -86,6 +86,7 @@ export const TokenTrackerView: React.FC = () => {
     notificationLogs,
     pushSubscriptionCount,
     trackerMonitorConfig,
+    trackerDiagnostics,
     isTrackerLoading,
     isRefreshingTracker,
     selectedTrackerCa,
@@ -132,6 +133,7 @@ export const TokenTrackerView: React.FC = () => {
   const [selectedPresetUsd, setSelectedPresetUsd] = useState<number | 'custom'>(20_000);
   const [customTargetInput, setCustomTargetInput] = useState('20000');
   const [alertDirection, setAlertDirection] = useState<AlertDirection>('rises_to');
+  const [alreadyMetMode, setAlreadyMetMode] = useState<'trigger_now' | 'wait_for_recross'>('trigger_now');
   const [isSavingAlert, setIsSavingAlert] = useState(false);
   const [showDeliveryLogs, setShowDeliveryLogs] = useState(false);
 
@@ -232,9 +234,24 @@ export const TokenTrackerView: React.FC = () => {
   const openCreateAlertModal = (token: TrackedToken) => {
     setEditingAlert(null);
     setAlertModalToken(token);
-    setSelectedPresetUsd(20_000);
-    setCustomTargetInput('20000');
     setAlertDirection('rises_to');
+    setAlreadyMetMode('trigger_now');
+
+    const currMc = token.marketCapSource === 'marketCap' ? token.currentMarketCapUsd : 0;
+    if (currMc > 0) {
+      const nextPreset = QUICK_MC_PRESETS.find(p => p.value > currMc * 1.05);
+      if (nextPreset) {
+        setSelectedPresetUsd(nextPreset.value);
+        setCustomTargetInput(String(nextPreset.value));
+      } else {
+        const suggested = Math.max(1000, Math.round(currMc * 1.5));
+        setSelectedPresetUsd('custom');
+        setCustomTargetInput(String(suggested));
+      }
+    } else {
+      setSelectedPresetUsd(20_000);
+      setCustomTargetInput('20000');
+    }
   };
 
   const openEditAlertModal = (alert: MarketCapAlert) => {
@@ -245,6 +262,7 @@ export const TokenTrackerView: React.FC = () => {
     setSelectedPresetUsd(matchingPreset ? matchingPreset.value : 'custom');
     setCustomTargetInput(String(alert.targetMarketCapUsd));
     setAlertDirection(alert.direction);
+    setAlreadyMetMode(alert.alreadyPassedAtCreation ? 'wait_for_recross' : 'trigger_now');
   };
 
   const effectiveTargetUsd = useMemo(() => {
@@ -275,6 +293,7 @@ export const TokenTrackerView: React.FC = () => {
         const res = await updateMarketCapAlert(editingAlert.id, {
           targetMarketCapUsd: effectiveTargetUsd,
           direction: alertDirection,
+          alreadyMetMode: modalAlreadyPassedWarning ? alreadyMetMode : 'trigger_now',
         });
         if (res.success) {
           setEditingAlert(null);
@@ -285,6 +304,7 @@ export const TokenTrackerView: React.FC = () => {
           trackedTokenId: alertModalToken.id,
           targetMarketCapUsd: effectiveTargetUsd,
           direction: alertDirection,
+          alreadyMetMode: modalAlreadyPassedWarning ? alreadyMetMode : 'trigger_now',
         });
         if (res.success) {
           setAlertModalToken(null);
@@ -293,6 +313,97 @@ export const TokenTrackerView: React.FC = () => {
     } finally {
       setIsSavingAlert(false);
     }
+  };
+
+  const latestTrigByAlertId = useMemo(() => {
+    const map = new Map<string, typeof triggeredAlerts[number]>();
+    for (const tr of triggeredAlerts) {
+      if (!map.has(tr.alertId)) map.set(tr.alertId, tr);
+    }
+    return map;
+  }, [triggeredAlerts]);
+
+  const latestLogByAlertId = useMemo(() => {
+    const map = new Map<string, typeof notificationLogs[number]>();
+    for (const log of notificationLogs) {
+      if (log.alertId && !map.has(log.alertId)) map.set(log.alertId, log);
+    }
+    return map;
+  }, [notificationLogs]);
+
+  const getAlertBadgeInfo = (al: MarketCapAlert) => {
+    const trig = latestTrigByAlertId.get(al.id);
+    const log = latestLogByAlertId.get(al.id);
+
+    if (al.status === 'paused') {
+      return {
+        label: 'Paused',
+        badgeClass: 'bg-slate-800 text-slate-400 border-slate-700',
+        deliveryText: 'Monitoring paused by user',
+        deliveryTone: 'text-slate-400',
+      };
+    }
+
+    if (al.status === 'triggered') {
+      if (al.notificationStatus === 'failed' || log?.status === 'failed' || log?.status === 'expired_removed') {
+        const detail = log?.errorMessage
+          ? `${log.httpStatus ? `HTTP ${log.httpStatus}: ` : ''}${log.errorMessage}`
+          : trig?.deliverySummary || 'Push delivery failed';
+        return {
+          label: 'Failed',
+          badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+          deliveryText: detail,
+          deliveryTone: 'text-rose-300',
+        };
+      }
+      if (al.notificationStatus === 'no_subscription' || log?.status === 'no_subscription') {
+        return {
+          label: 'No subscription',
+          badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+          deliveryText: trig?.deliverySummary || 'Triggered, but no active push subscription registered',
+          deliveryTone: 'text-amber-300',
+        };
+      }
+      if (al.notificationStatus === 'delivered' || al.notificationStatus === 'partial') {
+        return {
+          label: 'Triggered',
+          badgeClass: 'bg-emerald-500/15 text-[#00FFA3] border-emerald-500/30',
+          deliveryText: trig?.deliverySummary || 'Push notification delivered',
+          deliveryTone: 'text-emerald-300',
+        };
+      }
+      return {
+        label: 'Triggered',
+        badgeClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+        deliveryText: trig?.deliverySummary || al.notificationStatus || 'Triggered',
+        deliveryTone: 'text-cyan-300',
+      };
+    }
+
+    if (al.alreadyPassedAtCreation) {
+      return {
+        label: 'Waiting Pullback',
+        badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        deliveryText: 'Target passed at creation — waits for pullback or tap Trigger Now',
+        deliveryTone: 'text-amber-300',
+      };
+    }
+
+    if (pushSubscriptionCount <= 0) {
+      return {
+        label: 'No subscription',
+        badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        deliveryText: 'Alert active, but Push Alerts not enabled on this device yet',
+        deliveryTone: 'text-amber-300',
+      };
+    }
+
+    return {
+      label: 'Active',
+      badgeClass: 'bg-emerald-500/15 text-[#00FFA3] border-emerald-500/30',
+      deliveryText: 'Armed for real Market Cap crossing push',
+      deliveryTone: 'text-slate-400',
+    };
   };
 
   const copyAddress = (ca: string, symbol: string) => {
@@ -513,6 +624,69 @@ export const TokenTrackerView: React.FC = () => {
               >
                 Delivery Logs ({notificationLogs.length})
               </button>
+            </div>
+          )}
+
+          {/* Monitoring Diagnostics Strip */}
+          {hasServerSession && (
+            <div className="pt-2 border-t border-slate-800/70">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
+                <div className="bg-[#070B14] border border-slate-800/80 rounded-xl px-2 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-slate-500 block">Last Checked</span>
+                  <span className="text-[11px] font-mono font-bold text-white">
+                    {formatTimeAgo(trackerDiagnostics?.lastCycleAt ?? trackerMonitorConfig.lastCycleAt)}
+                  </span>
+                </div>
+                <div className="bg-[#070B14] border border-slate-800/80 rounded-xl px-2 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-slate-500 block">Monitor</span>
+                  <span
+                    className={`text-[11px] font-mono font-bold uppercase ${
+                      (trackerDiagnostics?.lastCycleStatus ?? trackerMonitorConfig.lastCycleStatus) === 'ok'
+                        ? 'text-[#00FFA3]'
+                        : (trackerDiagnostics?.lastCycleStatus ?? trackerMonitorConfig.lastCycleStatus) === 'error'
+                        ? 'text-rose-400'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {trackerDiagnostics?.lastCycleStatus ?? trackerMonitorConfig.lastCycleStatus}
+                  </span>
+                </div>
+                <div className="bg-[#070B14] border border-slate-800/80 rounded-xl px-2 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-slate-500 block">Checked</span>
+                  <span className="text-[11px] font-mono font-bold text-cyan-300">
+                    {trackerDiagnostics?.checkedTokensCount ?? trackerMonitorConfig.lastCycleCheckedTokens ?? 0}
+                  </span>
+                </div>
+                <div className="bg-[#070B14] border border-slate-800/80 rounded-xl px-2 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-slate-500 block">Triggered</span>
+                  <span className="text-[11px] font-mono font-bold text-white">
+                    {trackerDiagnostics?.userTotals.triggeredAlerts ?? triggeredAlerts.length}
+                  </span>
+                </div>
+                <div className="bg-[#070B14] border border-slate-800/80 rounded-xl px-2 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-slate-500 block">Delivered</span>
+                  <span className="text-[11px] font-mono font-bold text-[#00FFA3]">
+                    {trackerDiagnostics?.userTotals.deliveredNotifications ?? trackerMonitorConfig.userDeliveredCount ?? 0}
+                  </span>
+                </div>
+                <div className="bg-[#070B14] border border-slate-800/80 rounded-xl px-2 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-slate-500 block">Failed / Subs</span>
+                  <span className="text-[11px] font-mono font-bold text-slate-200">
+                    <span className={(trackerDiagnostics?.userTotals.failedNotifications ?? 0) > 0 ? 'text-rose-400' : ''}>
+                      {trackerDiagnostics?.userTotals.failedNotifications ?? trackerMonitorConfig.userFailedCount ?? 0}
+                    </span>
+                    <span className="text-slate-500"> / </span>
+                    <span className={pushSubscriptionCount > 0 ? 'text-[#00FFA3]' : 'text-amber-300'}>
+                      {trackerDiagnostics?.activePushSubscriptionsCount ?? pushSubscriptionCount}
+                    </span>
+                  </span>
+                </div>
+              </div>
+              {trackerMonitorConfig.executionMode === 'vercel-cron' && (
+                <p className="text-[10px] text-slate-500 mt-1.5 leading-snug">
+                  Vercel Cron active · Hobby plan schedules `/api/cron/monitor` 1× daily (`0 0 * * *`); live tab checks every 25s while open, or trigger `/api/cron/monitor` externally each minute on Pro/Cron.
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -895,6 +1069,7 @@ export const TokenTrackerView: React.FC = () => {
               {filteredAlerts.map(al => {
                 const parentToken = trackedTokens.find(tk => tk.id === al.trackedTokenId);
                 const currMc = parentToken?.currentMarketCapUsd || 0;
+                const badge = getAlertBadgeInfo(al);
                 return (
                   <div
                     key={al.id}
@@ -906,15 +1081,9 @@ export const TokenTrackerView: React.FC = () => {
                         <span className="text-xs font-mono text-cyan-400">${al.tokenSymbol}</span>
                         <span className="text-[10px] font-mono text-slate-500">{shortCa(al.tokenAddress)}</span>
                         <span
-                          className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
-                            al.status === 'active'
-                              ? 'bg-emerald-500/15 text-[#00FFA3] border-emerald-500/30'
-                              : al.status === 'triggered'
-                              ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
-                              : 'bg-slate-800 text-slate-400 border-slate-700'
-                          }`}
+                          className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${badge.badgeClass}`}
                         >
-                          {al.status}
+                          {badge.label}
                         </span>
                       </div>
 
@@ -938,13 +1107,6 @@ export const TokenTrackerView: React.FC = () => {
                         )}
                       </div>
 
-                      {al.status === 'active' && al.alreadyPassedAtCreation && (
-                        <div className="inline-flex items-center gap-1.5 text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded-lg mt-1">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Already past target at creation — waits for MC to cross back before firing</span>
-                        </div>
-                      )}
-
                       {al.status === 'triggered' && al.triggeredAt && (
                         <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                           <span className="text-cyan-300 font-mono font-semibold">
@@ -953,25 +1115,29 @@ export const TokenTrackerView: React.FC = () => {
                           <span className="text-slate-400">
                             {new Date(al.triggeredAt).toLocaleString()}
                           </span>
-                          {al.notificationStatus && (
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                al.notificationStatus === 'delivered'
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : al.notificationStatus === 'no_subscription'
-                                  ? 'bg-amber-500/15 text-amber-300'
-                                  : 'bg-rose-500/15 text-rose-300'
-                              }`}
-                            >
-                              Push: {al.notificationStatus}
-                            </span>
-                          )}
                         </div>
+                      )}
+
+                      {badge.deliveryText && (
+                        <p className={`text-[11px] mt-1 ${badge.deliveryTone}`}>
+                          {badge.deliveryText}
+                        </p>
                       )}
                     </div>
 
                     {/* Alert Action Controls */}
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {al.status === 'active' && al.alreadyPassedAtCreation && (
+                        <button
+                          type="button"
+                          onClick={() => updateMarketCapAlert(al.id, { action: 'trigger_now' })}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-300 to-[#00FFA3] cursor-pointer min-h-[34px]"
+                        >
+                          <BellRing className="w-3.5 h-3.5" />
+                          <span>Trigger Now</span>
+                        </button>
+                      )}
+
                       {al.status === 'triggered' && (
                         <button
                           type="button"
@@ -1246,13 +1412,47 @@ export const TokenTrackerView: React.FC = () => {
               </div>
 
               {modalAlreadyPassedWarning && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2">
-                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>
-                    Current Market Cap ({formatCompactUsd(alertModalToken?.currentMarketCapUsd || 0)}) is already{' '}
-                    {alertDirection === 'rises_to' ? 'at or above' : 'at or below'} {formatCompactUsd(effectiveTargetUsd)}.
-                    No immediate notification will fire; this alert will only trigger if Market Cap crosses back first and reaches your target again.
-                  </span>
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <span>
+                        Current Market Cap ({formatCompactUsd(alertModalToken?.currentMarketCapUsd || 0)}) is already{' '}
+                        {alertDirection === 'rises_to' ? 'at or above' : 'at or below'} {formatCompactUsd(effectiveTargetUsd)}.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAlertDirection(alertDirection === 'rises_to' ? 'falls_to' : 'rises_to')}
+                        className="block text-[11px] font-bold text-cyan-300 underline hover:text-white cursor-pointer"
+                      >
+                        Switch to &ldquo;{alertDirection === 'rises_to' ? 'Falls to' : 'Rises to'}&rdquo; instead
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAlreadyMetMode('trigger_now')}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        alreadyMetMode === 'trigger_now'
+                          ? 'bg-[#00FFA3]/20 text-[#00FFA3] border-[#00FFA3]/50'
+                          : 'bg-[#070B14] text-slate-400 border-slate-800'
+                      }`}
+                    >
+                      Trigger Immediately
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAlreadyMetMode('wait_for_recross')}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        alreadyMetMode === 'wait_for_recross'
+                          ? 'bg-amber-400/20 text-amber-200 border-amber-400/50'
+                          : 'bg-[#070B14] text-slate-400 border-slate-800'
+                      }`}
+                    >
+                      Wait for Pullback
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1272,7 +1472,13 @@ export const TokenTrackerView: React.FC = () => {
                   disabled={isSavingAlert || effectiveTargetUsd <= 0}
                   className="flex-1 py-3 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-cyan-400 to-[#00FFA3] hover:brightness-110 disabled:opacity-50 cursor-pointer"
                 >
-                  {isSavingAlert ? 'Saving...' : editingAlert ? 'Save Alert' : 'Arm Push Alert'}
+                  {isSavingAlert
+                    ? 'Saving...'
+                    : editingAlert
+                    ? 'Save Alert'
+                    : modalAlreadyPassedWarning && alreadyMetMode === 'trigger_now'
+                    ? 'Trigger Push Now'
+                    : 'Arm Push Alert'}
                 </button>
               </div>
             </form>
@@ -1363,40 +1569,59 @@ export const TokenTrackerView: React.FC = () => {
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {(alertsByTokenId.get(detailToken.id) || []).map(al => (
-                    <div
-                      key={al.id}
-                      className="p-2.5 rounded-xl bg-[#070B14] border border-slate-800 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div>
-                        <span className="font-mono font-bold text-white">
-                          {al.direction === 'rises_to' ? 'Rises to' : 'Falls to'}{' '}
-                          {formatCompactUsd(al.targetMarketCapUsd)}
-                        </span>
-                        <span className="ml-2 text-[10px] uppercase text-cyan-400 font-bold">
-                          {al.status}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {al.status === 'triggered' && (
+                  {(alertsByTokenId.get(detailToken.id) || []).map(al => {
+                    const badge = getAlertBadgeInfo(al);
+                    return (
+                      <div
+                        key={al.id}
+                        className="p-2.5 rounded-xl bg-[#070B14] border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono font-bold text-white">
+                              {al.direction === 'rises_to' ? 'Rises to' : 'Falls to'}{' '}
+                              {formatCompactUsd(al.targetMarketCapUsd)}
+                            </span>
+                            <span className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded border ${badge.badgeClass}`}>
+                              {badge.label}
+                            </span>
+                          </div>
+                          {badge.deliveryText && (
+                            <span className={`text-[10px] block mt-0.5 ${badge.deliveryTone}`}>
+                              {badge.deliveryText}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {al.status === 'active' && al.alreadyPassedAtCreation && (
+                            <button
+                              type="button"
+                              onClick={() => updateMarketCapAlert(al.id, { action: 'trigger_now' })}
+                              className="px-2 py-1 rounded-lg bg-amber-400/20 text-amber-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Trigger Now
+                            </button>
+                          )}
+                          {al.status === 'triggered' && (
+                            <button
+                              type="button"
+                              onClick={() => updateMarketCapAlert(al.id, { action: 'rearm' })}
+                              className="px-2 py-1 rounded-lg bg-emerald-500/20 text-[#00FFA3] text-[10px] font-bold cursor-pointer"
+                            >
+                              Re-arm
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => updateMarketCapAlert(al.id, { action: 'rearm' })}
-                            className="px-2 py-1 rounded-lg bg-emerald-500/20 text-[#00FFA3] text-[10px] font-bold cursor-pointer"
+                            onClick={() => deleteMarketCapAlert(al.id)}
+                            className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
                           >
-                            Re-arm
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => deleteMarketCapAlert(al.id)}
-                          className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

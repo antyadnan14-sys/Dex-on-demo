@@ -18,6 +18,7 @@ import {
   TriggeredAlert,
   NotificationDeliveryLog,
   TrackerMonitorConfig,
+  TrackerDiagnostics,
   TrackerLookupSnapshot,
   AlertDirection,
 } from '../types';
@@ -75,6 +76,7 @@ import {
   apiSendTestPush,
   apiLookupTrackerToken,
   apiGetTrackerState,
+  apiGetTrackerDiagnostics,
   apiAddTrackedToken,
   apiUpdateTrackedTokenPause,
   apiRemoveTrackedToken,
@@ -83,6 +85,20 @@ import {
   apiUpdateMarketCapAlert,
   apiDeleteMarketCapAlert,
 } from '../services/api';
+
+async function hashPushEndpointClient(endpoint: string): Promise<string> {
+  if (!endpoint || typeof window === 'undefined' || !window.crypto?.subtle) return '';
+  try {
+    const bytes = new TextEncoder().encode(endpoint.trim());
+    const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 16);
+  } catch {
+    return '';
+  }
+}
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -188,6 +204,7 @@ interface AppContextType {
   notificationLogs: NotificationDeliveryLog[];
   pushSubscriptionCount: number;
   trackerMonitorConfig: TrackerMonitorConfig;
+  trackerDiagnostics: TrackerDiagnostics | null;
   isTrackerLoading: boolean;
   isRefreshingTracker: boolean;
   selectedTrackerCa: string | null;
@@ -201,11 +218,17 @@ interface AppContextType {
     trackedTokenId: string;
     targetMarketCapUsd: number;
     direction: AlertDirection;
-  }) => Promise<{ success: boolean; alreadyPassed?: boolean; error?: string }>;
+    alreadyMetMode?: 'trigger_now' | 'wait_for_recross';
+  }) => Promise<{ success: boolean; alreadyPassed?: boolean; triggeredImmediately?: boolean; error?: string }>;
   updateMarketCapAlert: (
     id: string,
-    params: { targetMarketCapUsd?: number; direction?: AlertDirection; action?: 'rearm' | 'pause' | 'resume' }
-  ) => Promise<{ success: boolean; error?: string }>;
+    params: {
+      targetMarketCapUsd?: number;
+      direction?: AlertDirection;
+      action?: 'rearm' | 'pause' | 'resume' | 'trigger_now';
+      alreadyMetMode?: 'trigger_now' | 'wait_for_recross';
+    }
+  ) => Promise<{ success: boolean; triggeredImmediately?: boolean; error?: string }>;
   deleteMarketCapAlert: (id: string) => Promise<void>;
   pushSupported: boolean;
   pushPermission: NotificationPermission | 'unsupported';
@@ -363,8 +386,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [triggeredAlerts, setTriggeredAlerts] = useState<TriggeredAlert[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationDeliveryLog[]>([]);
   const [pushSubscriptionCount, setPushSubscriptionCount] = useState<number>(0);
-  const [backendActiveEndpoints, setBackendActiveEndpoints] = useState<string[]>([]);
+  const [backendActiveEndpointHashes, setBackendActiveEndpointHashes] = useState<string[]>([]);
   const [localPushEndpoint, setLocalPushEndpoint] = useState<string | null>(null);
+  const [localPushEndpointHash, setLocalPushEndpointHash] = useState<string | null>(null);
   const [backendReachable, setBackendReachable] = useState<boolean | null>(null);
   const [hasServerSession, setHasServerSession] = useState<boolean>(() => Boolean(getSessionToken()));
   const [pushSetupError, setPushSetupError] = useState<string | null>(null);
@@ -377,6 +401,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastCycleAt: null,
     lastCycleStatus: 'idle',
   });
+  const [trackerDiagnostics, setTrackerDiagnostics] = useState<TrackerDiagnostics | null>(null);
+  const lastTrackerCycleAtRef = useRef<number | null>(null);
+  const trackerExecModeRef = useRef<'vercel-cron' | 'server-interval' | undefined>(undefined);
   const [isTrackerLoading, setIsTrackerLoading] = useState(false);
   const [isRefreshingTracker, setIsRefreshingTracker] = useState(false);
   const [selectedTrackerCa, setSelectedTrackerCa] = useState<string | null>(() => {
@@ -396,13 +423,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
-  // Strict truth: Enabled ONLY when permission granted + browser subscribed + backend SQLite confirms this device endpoint
+  // Strict truth: Enabled ONLY when permission granted + browser subscribed + backend confirms this device endpoint hash
   const isPushSubscribed = Boolean(
     pushSupported &&
       pushPermission === 'granted' &&
-      localPushEndpoint &&
+      localPushEndpointHash &&
       pushSubscriptionCount > 0 &&
-      backendActiveEndpoints.includes(localPushEndpoint)
+      backendActiveEndpointHashes.includes(localPushEndpointHash)
   );
   const [isPushWorking, setIsPushWorking] = useState(false);
 
@@ -508,7 +535,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggeredAlerts: TriggeredAlert[];
     deliveryLogs: NotificationDeliveryLog[];
     pushSubscriptionCount: number;
-    activeEndpoints?: string[];
+    activeEndpointHashes?: string[];
     monitorConfig: TrackerMonitorConfig;
   }) => {
     setTrackedTokens(state.trackedTokens || []);
@@ -516,9 +543,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTriggeredAlerts(state.triggeredAlerts || []);
     setNotificationLogs(state.deliveryLogs || []);
     setPushSubscriptionCount(Number(state.pushSubscriptionCount || 0));
-    setBackendActiveEndpoints(Array.isArray(state.activeEndpoints) ? state.activeEndpoints : []);
+    setBackendActiveEndpointHashes(Array.isArray(state.activeEndpointHashes) ? state.activeEndpointHashes : []);
     if (state.monitorConfig) {
       setTrackerMonitorConfig(state.monitorConfig);
+      lastTrackerCycleAtRef.current = state.monitorConfig.lastCycleAt ?? null;
+      trackerExecModeRef.current = state.monitorConfig.executionMode;
     }
   }, []);
 
@@ -531,7 +560,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setTriggeredAlerts([]);
       setNotificationLogs([]);
       setPushSubscriptionCount(0);
-      setBackendActiveEndpoints([]);
+      setBackendActiveEndpointHashes([]);
+      setTrackerDiagnostics(null);
       return;
     }
     if (forceMarketRefresh) {
@@ -564,7 +594,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           diag.error || 'Add VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in Vercel Environment Variables to enable Web Push alerts.'
         );
       }
-      const res = forceMarketRefresh ? await apiRefreshTrackedTokens() : await apiGetTrackerState();
+      const [res, diagRes] = await Promise.all([
+        forceMarketRefresh ? apiRefreshTrackedTokens() : apiGetTrackerState(),
+        apiGetTrackerDiagnostics(),
+      ]);
+      if (diagRes.ok && diagRes.data) {
+        setTrackerDiagnostics(diagRes.data);
+      }
       if (res.ok && res.data) {
         setBackendReachable(true);
         setHasServerSession(true);
@@ -575,7 +611,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (res.status === 401 && !res.isMissingBackend) {
         setHasServerSession(false);
         setPushSubscriptionCount(0);
-        setBackendActiveEndpoints([]);
+        setBackendActiveEndpointHashes([]);
+        setTrackerDiagnostics(null);
         setPushSetupError('Server session expired. Sign in again to load Token Tracker & Push Alerts.');
       } else if (res.isMissingBackend) {
         setBackendReachable(false);
@@ -593,13 +630,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!pushSupported) {
       setPushPermission('unsupported');
       setLocalPushEndpoint(null);
+      setLocalPushEndpointHash(null);
       return;
     }
     setPushPermission(Notification.permission);
     try {
       const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       const existingSub = await reg.pushManager.getSubscription();
-      setLocalPushEndpoint(existingSub?.endpoint || null);
+      const existingEndpoint = existingSub?.endpoint || null;
+      setLocalPushEndpoint(existingEndpoint);
+      setLocalPushEndpointHash(existingEndpoint ? await hashPushEndpointClient(existingEndpoint) : null);
 
       const token = getSessionToken();
       setHasServerSession(Boolean(token));
@@ -615,7 +655,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               keyRes.data.publicKey
             );
             if (!keyMatches) {
-              // Old subscription used an outdated VAPID key; clear local endpoint until user re-enables or re-subscribe automatically if permission granted
               if (Notification.permission === 'granted') {
                 try {
                   await existingSub.unsubscribe();
@@ -623,17 +662,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     userVisibleOnly: true,
                     applicationServerKey: urlBase64ToUint8Array(keyRes.data.publicKey),
                   });
+                  const freshHash = await hashPushEndpointClient(freshSub.endpoint);
                   setLocalPushEndpoint(freshSub.endpoint);
+                  setLocalPushEndpointHash(freshHash || null);
                   const subRes = await apiSubscribePush(freshSub.toJSON());
                   if (subRes.ok && subRes.data) {
                     setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
-                    setBackendActiveEndpoints(
-                      subRes.data.activeEndpoints || (freshSub.endpoint ? [freshSub.endpoint] : [])
+                    setBackendActiveEndpointHashes(
+                      subRes.data.activeEndpointHashes || (freshHash ? [freshHash] : [])
                     );
                     setPushSetupError(null);
                   }
                 } catch {
                   setLocalPushEndpoint(null);
+                  setLocalPushEndpointHash(null);
                 }
               }
               return;
@@ -642,9 +684,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           const subRes = await apiSubscribePush(existingSub.toJSON());
           if (subRes.ok && subRes.data) {
+            const existingHash = await hashPushEndpointClient(existingSub.endpoint);
             setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
-            setBackendActiveEndpoints(
-              subRes.data.activeEndpoints || (existingSub.endpoint ? [existingSub.endpoint] : [])
+            setBackendActiveEndpointHashes(
+              subRes.data.activeEndpointHashes || (existingHash ? [existingHash] : [])
             );
           } else if (subRes.status === 401 && !subRes.isMissingBackend) {
             setHasServerSession(false);
@@ -656,7 +699,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [pushSupported]);
 
-  // Listen for Service Worker deep-link click events (when user taps a Market Cap notification)
+  // Listen for Service Worker deep-link click & subscription rotation events
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const handleSwMessage = (event: MessageEvent) => {
@@ -666,13 +709,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSelectedTrackerCa(event.data.tokenAddress);
         }
         refreshTrackerState(true);
+      } else if (event.data && event.data.type === 'PUSH_SUBSCRIPTION_CHANGED') {
+        syncBrowserPushStatus();
       }
     };
     navigator.serviceWorker.addEventListener('message', handleSwMessage);
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [refreshTrackerState]);
+  }, [refreshTrackerState, syncBrowserPushStatus]);
 
   // Bootstrap Session, Migrate Pre-Existing Legitimate Browser Data, & Load Announcements + Token Tracker
   useEffect(() => {
@@ -841,7 +886,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (document.visibilityState === 'visible') {
         refreshMarketPrices();
         if (activeTab === 'tracker' && getSessionToken()) {
-          refreshTrackerState(false);
+          const isVercelCron = trackerExecModeRef.current === 'vercel-cron';
+          const lastAt = lastTrackerCycleAtRef.current || 0;
+          const staleForVercel = isVercelCron && Date.now() - lastAt > 25000;
+          refreshTrackerState(staleForVercel);
         }
       }
     }, 10000);
@@ -1746,7 +1794,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTriggeredAlerts([]);
     setNotificationLogs([]);
     setPushSubscriptionCount(0);
-    setBackendActiveEndpoints([]);
+    setBackendActiveEndpointHashes([]);
+    setLocalPushEndpointHash(null);
+    setTrackerDiagnostics(null);
     setActiveTab('dashboard');
     addToast('info', 'Logged Out', 'You have been logged out.');
   };
@@ -1866,20 +1916,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     trackedTokenId: string;
     targetMarketCapUsd: number;
     direction: AlertDirection;
+    alreadyMetMode?: 'trigger_now' | 'wait_for_recross';
   }) => {
     const res = await apiCreateMarketCapAlert(params);
     if (res.ok && res.data) {
       applyTrackerState(res.data);
-      if (res.data.alreadyPassed) {
+      const diagRes = await apiGetTrackerDiagnostics();
+      if (diagRes.ok && diagRes.data) setTrackerDiagnostics(diagRes.data);
+
+      if (res.data.triggeredImmediately) {
+        const delivered = res.data.pushResult?.delivered || 0;
+        addToast(
+          'success',
+          'Market Cap Target Reached!',
+          delivered > 0
+            ? `Alert triggered immediately and push delivered to ${delivered} device(s).`
+            : 'Alert triggered immediately at current Market Cap. Check Delivery Logs for push status.'
+        );
+      } else if (res.data.alreadyPassed) {
         addToast(
           'info',
-          'Alert Armed (Already Passed)',
-          'Current Market Cap is already past this target. Notification will only fire if Market Cap crosses back and reaches it again.'
+          'Waiting for Pullback & Re-cross',
+          'Current Market Cap is already past this target. Alert will fire when Market Cap crosses back and reaches it again.'
         );
       } else {
-        addToast('success', 'Market Cap Alert Created', 'You will receive a push notification when this target is crossed.');
+        addToast('success', 'Market Cap Alert Armed', 'You will receive a push notification when this target is crossed.');
       }
-      return { success: true, alreadyPassed: res.data.alreadyPassed };
+      return {
+        success: true,
+        alreadyPassed: res.data.alreadyPassed,
+        triggeredImmediately: res.data.triggeredImmediately,
+      };
     }
     const errMsg = res.error || 'Failed to create alert.';
     addToast('error', 'Alert Error', errMsg);
@@ -1888,21 +1955,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateMarketCapAlert = async (
     id: string,
-    params: { targetMarketCapUsd?: number; direction?: AlertDirection; action?: 'rearm' | 'pause' | 'resume' }
+    params: {
+      targetMarketCapUsd?: number;
+      direction?: AlertDirection;
+      action?: 'rearm' | 'pause' | 'resume' | 'trigger_now';
+      alreadyMetMode?: 'trigger_now' | 'wait_for_recross';
+    }
   ) => {
     const res = await apiUpdateMarketCapAlert(id, params);
     if (res.ok && res.data) {
       applyTrackerState(res.data);
-      const label =
-        params.action === 'rearm'
-          ? 'Alert Re-armed'
-          : params.action === 'pause'
-          ? 'Alert Paused'
-          : params.action === 'resume'
-          ? 'Alert Resumed'
-          : 'Alert Updated';
-      addToast('info', label, 'Market Cap alert settings saved.');
-      return { success: true };
+      const diagRes = await apiGetTrackerDiagnostics();
+      if (diagRes.ok && diagRes.data) setTrackerDiagnostics(diagRes.data);
+
+      if (res.data.triggeredImmediately) {
+        const delivered = res.data.pushResult?.delivered || 0;
+        addToast(
+          'success',
+          'Market Cap Alert Triggered!',
+          delivered > 0
+            ? `Notification delivered to ${delivered} device(s).`
+            : 'Alert triggered at current Market Cap.'
+        );
+      } else {
+        const label =
+          params.action === 'rearm'
+            ? 'Alert Re-armed'
+            : params.action === 'pause'
+            ? 'Alert Paused'
+            : params.action === 'resume'
+            ? 'Alert Resumed'
+            : 'Alert Updated';
+        addToast('info', label, 'Market Cap alert settings saved.');
+      }
+      return { success: true, triggeredImmediately: res.data.triggeredImmediately };
     }
     const errMsg = res.error || 'Failed to update alert.';
     addToast('error', 'Update Failed', errMsg);
@@ -2045,9 +2131,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: msg };
       }
 
-      const confirmedEndpoints =
-        subRes.data.activeEndpoints || (sub.endpoint ? [sub.endpoint] : []);
-      if (!confirmedEndpoints.includes(sub.endpoint)) {
+      const subEndpointHash = await hashPushEndpointClient(sub.endpoint);
+      const confirmedHashes =
+        subRes.data.activeEndpointHashes || (subEndpointHash ? [subEndpointHash] : []);
+      if (!subEndpointHash || !confirmedHashes.includes(subEndpointHash)) {
         const msg = 'Server could not verify this device subscription endpoint.';
         setPushSetupError(msg);
         addToast('error', 'Verification Error', msg);
@@ -2055,8 +2142,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       setLocalPushEndpoint(sub.endpoint);
+      setLocalPushEndpointHash(subEndpointHash);
       setPushSubscriptionCount(subRes.data.pushSubscriptionCount);
-      setBackendActiveEndpoints(confirmedEndpoints);
+      setBackendActiveEndpointHashes(confirmedHashes);
       setPushSetupError(null);
       await refreshTrackerState(false);
 
@@ -2094,14 +2182,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
       setLocalPushEndpoint(null);
+      setLocalPushEndpointHash(null);
       const res = await apiUnsubscribePush(endpoint);
       if (res.ok && res.data) {
         setPushSubscriptionCount(res.data.pushSubscriptionCount);
-        setBackendActiveEndpoints(res.data.activeEndpoints || []);
+        setBackendActiveEndpointHashes(res.data.activeEndpointHashes || []);
       } else {
         setPushSubscriptionCount(0);
-        setBackendActiveEndpoints([]);
+        setBackendActiveEndpointHashes([]);
       }
+      const diagRes = await apiGetTrackerDiagnostics();
+      if (diagRes.ok && diagRes.data) setTrackerDiagnostics(diagRes.data);
       addToast('info', 'Push Disabled', 'This device has been unsubscribed from Market Cap push notifications.');
     } finally {
       setIsPushWorking(false);
@@ -2177,6 +2268,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notificationLogs,
         pushSubscriptionCount,
         trackerMonitorConfig,
+        trackerDiagnostics,
         isTrackerLoading,
         isRefreshingTracker,
         selectedTrackerCa,

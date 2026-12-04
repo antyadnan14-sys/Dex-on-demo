@@ -8,6 +8,7 @@ import {
   TokenMarketData,
   TpSlType,
   TrackerState,
+  TrackerDiagnostics,
   TrackerLookupSnapshot,
   AlertDirection,
   LeaderboardResponse,
@@ -445,9 +446,9 @@ export async function apiGetVapidPublicKey() {
 export async function apiSubscribePush(subscription: PushSubscriptionJSON) {
   return apiRequest<{
     success: boolean;
-    endpoint?: string;
+    endpointHash?: string;
     pushSubscriptionCount: number;
-    activeEndpoints?: string[];
+    activeEndpointHashes?: string[];
   }>('/api/tracker/push/subscribe', {
     method: 'POST',
     body: { subscription },
@@ -458,7 +459,7 @@ export async function apiUnsubscribePush(endpoint?: string) {
   return apiRequest<{
     success: boolean;
     pushSubscriptionCount: number;
-    activeEndpoints?: string[];
+    activeEndpointHashes?: string[];
   }>('/api/tracker/push/unsubscribe', {
     method: 'POST',
     body: { endpoint },
@@ -482,6 +483,10 @@ export async function apiLookupTrackerToken(ca: string) {
 
 export async function apiGetTrackerState() {
   return apiRequest<TrackerState>('/api/tracker/state');
+}
+
+export async function apiGetTrackerDiagnostics() {
+  return apiRequest<TrackerDiagnostics>('/api/tracker/diagnostics');
 }
 
 export async function apiAddTrackedToken(tokenAddress: string) {
@@ -514,8 +519,16 @@ export async function apiCreateMarketCapAlert(params: {
   trackedTokenId: string;
   targetMarketCapUsd: number;
   direction: AlertDirection;
+  alreadyMetMode?: 'trigger_now' | 'wait_for_recross';
 }) {
-  return apiRequest<TrackerState & { alertId: string; alreadyPassed: boolean }>('/api/tracker/alerts', {
+  return apiRequest<
+    TrackerState & {
+      alertId: string;
+      alreadyPassed: boolean;
+      triggeredImmediately?: boolean;
+      pushResult?: { delivered: number; failed: number };
+    }
+  >('/api/tracker/alerts', {
     method: 'POST',
     body: params,
   });
@@ -526,10 +539,16 @@ export async function apiUpdateMarketCapAlert(
   params: {
     targetMarketCapUsd?: number;
     direction?: AlertDirection;
-    action?: 'rearm' | 'pause' | 'resume';
+    action?: 'rearm' | 'pause' | 'resume' | 'trigger_now';
+    alreadyMetMode?: 'trigger_now' | 'wait_for_recross';
   }
 ) {
-  return apiRequest<TrackerState>(`/api/tracker/alerts/${encodeURIComponent(id)}`, {
+  return apiRequest<
+    TrackerState & {
+      triggeredImmediately?: boolean;
+      pushResult?: { delivered: number; failed: number };
+    }
+  >(`/api/tracker/alerts/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: params,
   });

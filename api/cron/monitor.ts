@@ -37,7 +37,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const store = await getStore();
     const summary = await runTrackerMonitorCycle(store, {
       force: true,
-      deadlineMs: 8500,
+      deadlineMs: 20000,
     });
 
     sendJson(res, summary.ok ? 200 : 500, {

@@ -249,8 +249,42 @@ export interface TrackerMonitorConfig {
   pollIntervalMs: number;
   lastCycleAt: number | null;
   lastCycleStatus: 'idle' | 'ok' | 'rate_limited' | 'error';
+  lastCycleCheckedTokens?: number;
+  lastCycleTriggeredAlerts?: number;
+  lastCycleDeliveredPush?: number;
+  lastCycleFailedPush?: number;
+  lastCycleDurationMs?: number | null;
+  userDeliveredCount?: number;
+  userFailedCount?: number;
   vapidSource?: 'env' | 'sqlite';
+  vapidConfigured?: boolean;
+  cronConfigured?: boolean;
   executionMode?: 'vercel-cron' | 'server-interval';
+}
+
+export interface TrackerDiagnostics {
+  lastCycleAt: number | null;
+  lastCycleStatus: 'idle' | 'ok' | 'rate_limited' | 'error';
+  checkedTokensCount: number;
+  alertsTriggeredCount: number;
+  notificationsDeliveredCount: number;
+  notificationsFailedCount: number;
+  lastCycleDurationMs: number | null;
+  activePushSubscriptionsCount: number;
+  userTotals: {
+    trackedTokens: number;
+    activeAlerts: number;
+    triggeredAlerts: number;
+    deliveredNotifications: number;
+    failedNotifications: number;
+    noSubscriptionEvents: number;
+    activePushSubscriptions: number;
+  };
+  executionMode: 'vercel-cron' | 'server-interval';
+  pollIntervalMs: number;
+  vapidConfigured: boolean;
+  cronConfigured: boolean;
+  generatedAt: number;
 }
 
 export interface TrackerState {
@@ -259,7 +293,7 @@ export interface TrackerState {
   triggeredAlerts: TriggeredAlert[];
   deliveryLogs: NotificationDeliveryLog[];
   pushSubscriptionCount: number;
-  activeEndpoints?: string[];
+  activeEndpointHashes?: string[];
   monitorConfig: TrackerMonitorConfig;
 }
 
