@@ -273,3 +273,21 @@ export interface NotificationToast {
   tradeType?: 'BUY' | 'SELL';
   amountText?: string;
 }
+
+export interface LeaderboardEntry {
+  rank: number;
+  username: string;
+  realizedPnlSol: number;
+  pnlPercent: number;
+  sellTradesCount: number;
+  winRate: number;
+  isCurrentUser: boolean;
+}
+
+export interface LeaderboardResponse {
+  leaderboard: LeaderboardEntry[];
+  totalRankedTraders: number;
+  currentUserRank: LeaderboardEntry | null;
+  generatedAt: number;
+}
+

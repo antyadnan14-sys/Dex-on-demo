@@ -187,3 +187,21 @@ export interface DbTokenPriceCacheRow {
   market_cap_usd: number;
   updated_at: number;
 }
+
+export interface GlobalLeaderboardEntry {
+  rank: number;
+  username: string;
+  realizedPnlSol: number;
+  pnlPercent: number;
+  sellTradesCount: number;
+  winRate: number;
+  isCurrentUser: boolean;
+}
+
+export interface GlobalLeaderboardResult {
+  leaderboard: GlobalLeaderboardEntry[];
+  totalRankedTraders: number;
+  currentUserRank: GlobalLeaderboardEntry | null;
+  generatedAt: number;
+}
+

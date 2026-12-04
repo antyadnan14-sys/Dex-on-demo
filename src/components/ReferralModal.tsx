@@ -93,7 +93,7 @@ export const ReferralModal: React.FC = () => {
 
         {/* Telegram Community Button inside referral */}
         <a
-          href="https://t.me/dexondemo"
+          href="https://t.me/dextrading01"
           target="_blank"
           rel="noopener noreferrer"
           className="mt-4 flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl text-xs font-bold text-cyan-300 bg-[#0088cc]/20 hover:bg-[#0088cc]/30 border border-[#0088cc]/50 transition-colors"

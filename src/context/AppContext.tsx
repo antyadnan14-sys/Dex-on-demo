@@ -127,8 +127,8 @@ interface AppContextType {
   toCurrentCurrency: (solAmount: number) => number;
   fromCurrentCurrency: (amount: number) => number;
   t: (key: keyof typeof translations.en) => string;
-  activeTab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'tracker';
-  setActiveTab: (tab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'tracker') => void;
+  activeTab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'leaderboard' | 'tracker';
+  setActiveTab: (tab: 'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'leaderboard' | 'tracker') => void;
 
   // Selected token for Trade
   selectedToken: TokenMarketData;
@@ -332,11 +332,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currency, solUsdtPrice]);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'signals' | 'tracker'>(() => {
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'trade' | 'portfolio' | 'watchlist' | 'leaderboard' | 'tracker'>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
-      if (tab === 'tracker' || tab === 'trade' || tab === 'portfolio' || tab === 'watchlist' || tab === 'signals' || tab === 'dashboard') {
+      if (tab === 'tracker' || tab === 'trade' || tab === 'portfolio' || tab === 'watchlist' || tab === 'leaderboard' || tab === 'dashboard') {
         return tab;
       }
     } catch {

@@ -6,9 +6,6 @@ import {
   LogOut,
   LogIn,
   Coins,
-  Globe,
-  Sparkles,
-  TrendingUp,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -83,7 +80,7 @@ export const Header: React.FC = () => {
           </div>
 
           <a
-            href="https://t.me/dexondemo"
+            href="https://t.me/dextrading01"
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300 hover:text-cyan-200 transition-colors"
@@ -123,10 +120,10 @@ export const Header: React.FC = () => {
 
           {/* Official Telegram Link (Always visible & responsive) */}
           <a
-            href="https://t.me/dexondemo"
+            href="https://t.me/dextrading01"
             target="_blank"
             rel="noopener noreferrer"
-            title="Join Telegram: @dexondemo"
+            title="Join Telegram: @dextrading01"
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-cyan-400 hover:text-white bg-[#0088cc]/15 hover:bg-[#0088cc]/30 border border-[#0088cc]/40 rounded-lg transition-all min-h-[38px]"
           >
             <Send className="w-4 h-4 text-[#00f0ff] shrink-0" />

@@ -178,7 +178,7 @@ export const AuthView: React.FC = () => {
 
             {/* Official Telegram */}
             <a
-              href="https://t.me/dexondemo"
+              href="https://t.me/dextrading01"
               target="_blank"
               rel="noopener noreferrer"
               className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-cyan-400 hover:text-white bg-[#0088cc]/15 border border-[#0088cc]/40 rounded-lg transition-all min-h-[32px]"
@@ -498,13 +498,13 @@ export const AuthView: React.FC = () => {
           {/* Telegram Alpha Community Link */}
           <div className="mt-5 text-center">
             <a
-              href="https://t.me/dexondemo"
+              href="https://t.me/dextrading01"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 text-xs text-cyan-400 hover:text-cyan-300 transition-colors font-medium"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Join Official Community on Telegram: @dexondemo</span>
+              <span>Join Official Community on Telegram: @dextrading01</span>
             </a>
           </div>
         </div>

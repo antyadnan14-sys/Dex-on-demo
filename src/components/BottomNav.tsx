@@ -4,7 +4,7 @@ import {
   ArrowLeftRight,
   PieChart,
   Star,
-  Flame,
+  Trophy,
   Radar,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -38,9 +38,9 @@ export const BottomNav: React.FC = () => {
       icon: Star,
     },
     {
-      id: 'signals' as const,
-      label: t('navSignals'),
-      icon: Flame,
+      id: 'leaderboard' as const,
+      label: t('navLeaderboard'),
+      icon: Trophy,
     },
     {
       id: 'tracker' as const,

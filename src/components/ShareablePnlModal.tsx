@@ -425,7 +425,7 @@ export const ShareablePnlModal: React.FC<ShareablePnlModalProps> = ({ position, 
         await navigator.share({
           title: `DEX ON DEMO - ${position.tokenSymbol} PNL`,
           text: shareText,
-          url: 'https://t.me/dexondemo',
+          url: 'https://t.me/dextrading01',
         });
         addToast('success', 'Shared Successfully', 'Trade details shared.');
         return;
@@ -435,7 +435,7 @@ export const ShareablePnlModal: React.FC<ShareablePnlModalProps> = ({ position, 
     }
 
     try {
-      await navigator.clipboard.writeText(`${shareText} https://t.me/dexondemo`);
+      await navigator.clipboard.writeText(`${shareText} https://t.me/dextrading01`);
       setCopied(true);
       addToast('info', 'Share Text Copied', t('copiedShareLink'));
       setTimeout(() => setCopied(false), 2500);
@@ -447,7 +447,7 @@ export const ShareablePnlModal: React.FC<ShareablePnlModalProps> = ({ position, 
   // 3. TELEGRAM BUTTON HANDLER
   const handleTelegramShare = () => {
     const shareText = `Check out my simulated trade on DEX ON DEMO! ${isProfit ? '+' : ''}${pnlPercent.toFixed(2)}% on $${position.tokenSymbol}!`;
-    const tgUrl = `https://t.me/share/url?url=${encodeURIComponent('https://t.me/dexondemo')}&text=${encodeURIComponent(shareText)}`;
+    const tgUrl = `https://t.me/share/url?url=${encodeURIComponent('https://t.me/dextrading01')}&text=${encodeURIComponent(shareText)}`;
     window.open(tgUrl, '_blank', 'noopener,noreferrer');
     addToast('info', 'Opening Telegram', 'Sharing to Telegram...');
   };
@@ -455,7 +455,7 @@ export const ShareablePnlModal: React.FC<ShareablePnlModalProps> = ({ position, 
   // 4. TWITTER / X BUTTON HANDLER
   const handleTwitterShare = () => {
     const tweetText = `Simulated ${isProfit ? '+' : ''}${pnlPercent.toFixed(2)}% on $${position.tokenSymbol} with DEX ON DEMO! #Solana #DEX #Trading`;
-    const tweetUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(tweetText)}&url=${encodeURIComponent('https://t.me/dexondemo')}`;
+    const tweetUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(tweetText)}&url=${encodeURIComponent('https://t.me/dextrading01')}`;
     window.open(tweetUrl, '_blank', 'noopener,noreferrer');
     addToast('info', 'Opening Twitter / X', 'Sharing post to Twitter / X...');
   };

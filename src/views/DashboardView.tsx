@@ -1,21 +1,14 @@
 import React from 'react';
 import {
   Coins,
-  TrendingUp,
-  TrendingDown,
-  ArrowRight,
   Send,
   PieChart,
   ArrowLeftRight,
-  Flame,
   PlusCircle,
   Megaphone,
-  ShieldCheck,
-  Star,
   ExternalLink,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { POPULAR_SOLANA_TOKENS, SOL_USD_PRICE } from '../services/tokens';
 
 export const DashboardView: React.FC = () => {
   const {
@@ -31,9 +24,6 @@ export const DashboardView: React.FC = () => {
     formatCurrency,
     claimFaucet,
     setActiveTab,
-    setSelectedToken,
-    openTokenInTrade,
-    getTokenPrice,
     announcements,
     language,
     t,
@@ -223,7 +213,7 @@ export const DashboardView: React.FC = () => {
           </div>
 
           <a
-            href="https://t.me/dexondemo"
+            href="https://t.me/dextrading01"
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-bold text-xs sm:text-sm text-white bg-[#0088cc] hover:bg-[#0099e6] active:scale-95 transition-all shadow-md shadow-[#0088cc]/40 shrink-0 min-h-[44px]"
@@ -232,78 +222,6 @@ export const DashboardView: React.FC = () => {
             <span>{t('joinTelegram')}</span>
             <ExternalLink className="w-3.5 h-3.5 opacity-80" />
           </a>
-        </div>
-      </div>
-
-      {/* Trending Solana Gems Grid */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Flame className="w-5 h-5 text-amber-400" />
-            <h3 className="text-sm sm:text-base font-bold text-white">
-              {t('hotSignals')}
-            </h3>
-          </div>
-          <button
-            onClick={() => setActiveTab('signals')}
-            className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
-          >
-            <span>View All</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {POPULAR_SOLANA_TOKENS.slice(0, 6).map(token => {
-            const live = getTokenPrice(token.address);
-            const displayUsd = live?.priceUsd ?? token.priceUsd;
-            const displayChange = live?.change24h ?? token.priceChange24h;
-            const isGreen = displayChange >= 0;
-            return (
-              <div
-                key={token.address}
-                onClick={() => openTokenInTrade(token)}
-                className="cursor-pointer p-3.5 bg-[#0D1527] hover:bg-[#111C35] border border-slate-800 hover:border-cyan-500/40 rounded-xl transition-all group flex items-center justify-between"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={token.logoUrl}
-                    alt={token.symbol}
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = `https://api.dicebear.com/7.x/identicon/svg?seed=${token.symbol}`;
-                    }}
-                    className="w-9 h-9 rounded-full bg-slate-800 border border-slate-700 shrink-0"
-                  />
-                  <div className="truncate">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-xs sm:text-sm text-white group-hover:text-cyan-300 transition-colors">
-                        {token.symbol}
-                      </span>
-                      <span className="text-[10px] text-slate-400 uppercase">
-                        {token.dexId}
-                      </span>
-                    </div>
-                    <span className="text-xs text-slate-400 truncate block">
-                      {token.name}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0 font-mono">
-                  <div className="text-xs sm:text-sm font-bold text-white">
-                    ${displayUsd < 0.01 ? displayUsd.toFixed(6) : displayUsd.toFixed(3)}
-                  </div>
-                  <div className={`text-xs font-semibold flex items-center justify-end gap-0.5 ${
-                    isGreen ? 'text-[#00FFA3]' : 'text-rose-400'
-                  }`}>
-                    {isGreen ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                    <span>{isGreen ? '+' : ''}{displayChange.toFixed(1)}%</span>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </div>
 

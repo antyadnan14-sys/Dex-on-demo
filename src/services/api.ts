@@ -10,6 +10,7 @@ import {
   TrackerState,
   TrackerLookupSnapshot,
   AlertDirection,
+  LeaderboardResponse,
 } from '../types';
 
 const SESSION_TOKEN_KEY = 'dexondemo_session_token_v2';
@@ -538,4 +539,8 @@ export async function apiDeleteMarketCapAlert(id: string) {
   return apiRequest<TrackerState>(`/api/tracker/alerts/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
+}
+
+export async function apiGetLeaderboard() {
+  return apiRequest<LeaderboardResponse>('/api/leaderboard');
 }

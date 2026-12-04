@@ -24,6 +24,8 @@ import type {
   DbTokenPriceCacheRow,
   MarketCapSource,
   AlertDirection,
+  GlobalLeaderboardEntry,
+  GlobalLeaderboardResult,
 } from './types.js';
 
 export interface TpSlInput {
@@ -197,6 +199,8 @@ export interface AppStore {
     date: string;
   }): Promise<ReturnType<typeof serializeAnnouncement>>;
 
+  getGlobalLeaderboard(currentUserId: string, limit?: number): Promise<GlobalLeaderboardResult>;
+
   listActiveTrackedTokens(filterUserId?: string): Promise<DbTrackedTokenRow[]>;
   getTrackedTokenById(id: string, userId: string): Promise<DbTrackedTokenRow | null>;
   getTrackedTokenByAddress(userId: string, tokenAddress: string): Promise<DbTrackedTokenRow | null>;
@@ -334,14 +338,139 @@ const INITIAL_ANNOUNCEMENTS = [
     title: 'Official Telegram Community Launched',
     titleHa: 'An Bude Rukunin Telegram na Musamman',
     content:
-      'Join our official verified Telegram community at https://t.me/dexondemo for daily Solana alpha, simulator competitions, and trader meetups!',
+      'Join our official verified Telegram community at https://t.me/dextrading01 for daily Solana alpha, simulator competitions, and trader meetups!',
     contentHa:
-      'Shiga rukuninmu na Telegram mai lakabi https://t.me/dexondemo don samun bayanan sirri na Solana da shiga gasar ciniki!',
+      'Shiga rukuninmu na Telegram mai lakabi https://t.me/dextrading01 don samun bayanan sirri na Solana da shiga gasar ciniki!',
     date: '2026-11-05',
     category: 'announcement',
     isPinned: false,
   },
 ];
+
+function buildGlobalLeaderboardResult(
+  users: Array<{ id: string; username: string }>,
+  sellTrades: Array<{
+    user_id: string;
+    sol_amount: number | null;
+    pnl_sol: number | null;
+    pnl_percent: number | null;
+  }>,
+  currentUserId: string,
+  limit = 20
+): GlobalLeaderboardResult {
+  const safeLimit = Math.min(20, Math.max(1, Math.floor(Number(limit) || 20)));
+  const userNameMap = new Map<string, string>();
+  for (const u of users) {
+    const id = String(u?.id || '').trim();
+    const username = String(u?.username || '').trim();
+    if (!id || id === 'user_demo_guest' || !username) continue;
+    userNameMap.set(id, username);
+  }
+
+  const aggMap = new Map<
+    string,
+    {
+      realizedPnlSol: number;
+      totalCostBasisSol: number;
+      sellTradesCount: number;
+      winningTradesCount: number;
+    }
+  >();
+
+  for (const tr of sellTrades) {
+    const userId = String(tr?.user_id || '').trim();
+    if (!userId || !userNameMap.has(userId)) continue;
+
+    const rawPnlSol = tr?.pnl_sol !== null && tr?.pnl_sol !== undefined ? Number(tr.pnl_sol) : 0;
+    const pnlSol = Number.isFinite(rawPnlSol) ? rawPnlSol : 0;
+    const rawNetSol = tr?.sol_amount !== null && tr?.sol_amount !== undefined ? Number(tr.sol_amount) : 0;
+    const netSol = Number.isFinite(rawNetSol) ? rawNetSol : 0;
+
+    let costBasisSol = netSol - pnlSol;
+    if (!Number.isFinite(costBasisSol) || costBasisSol <= 0) {
+      const rawPct =
+        tr?.pnl_percent !== null && tr?.pnl_percent !== undefined ? Number(tr.pnl_percent) : NaN;
+      if (Number.isFinite(rawPct) && rawPct > -100 && Math.abs(rawPct) > 1e-9 && pnlSol !== 0) {
+        const inferred = pnlSol / (rawPct / 100);
+        costBasisSol = Number.isFinite(inferred) && inferred > 0 ? inferred : 0;
+      } else {
+        costBasisSol = 0;
+      }
+    }
+
+    const existing = aggMap.get(userId) || {
+      realizedPnlSol: 0,
+      totalCostBasisSol: 0,
+      sellTradesCount: 0,
+      winningTradesCount: 0,
+    };
+
+    existing.realizedPnlSol += pnlSol;
+    existing.totalCostBasisSol += costBasisSol;
+    existing.sellTradesCount += 1;
+    if (pnlSol > 0) {
+      existing.winningTradesCount += 1;
+    }
+
+    aggMap.set(userId, existing);
+  }
+
+  const rankedUnsorted: Array<GlobalLeaderboardEntry & { _userId: string }> = [];
+  for (const [userId, stats] of aggMap.entries()) {
+    if (stats.sellTradesCount <= 0) continue;
+    const username = userNameMap.get(userId);
+    if (!username) continue;
+
+    const pnlPercent =
+      stats.totalCostBasisSol > 1e-8 && Number.isFinite(stats.realizedPnlSol)
+        ? (stats.realizedPnlSol / stats.totalCostBasisSol) * 100
+        : 0;
+    const winRate =
+      stats.sellTradesCount > 0 ? (stats.winningTradesCount / stats.sellTradesCount) * 100 : 0;
+
+    rankedUnsorted.push({
+      _userId: userId,
+      rank: 0,
+      username,
+      realizedPnlSol: Number(stats.realizedPnlSol.toFixed(6)),
+      pnlPercent: Number.isFinite(pnlPercent) ? Number(pnlPercent.toFixed(2)) : 0,
+      sellTradesCount: stats.sellTradesCount,
+      winRate: Number.isFinite(winRate) ? Number(winRate.toFixed(1)) : 0,
+      isCurrentUser: userId === currentUserId,
+    });
+  }
+
+  rankedUnsorted.sort((a, b) => {
+    if (b.realizedPnlSol !== a.realizedPnlSol) return b.realizedPnlSol - a.realizedPnlSol;
+    if (b.pnlPercent !== a.pnlPercent) return b.pnlPercent - a.pnlPercent;
+    if (b.sellTradesCount !== a.sellTradesCount) return b.sellTradesCount - a.sellTradesCount;
+    return a.username.localeCompare(b.username);
+  });
+
+  let currentUserRank: GlobalLeaderboardEntry | null = null;
+  const finalized: GlobalLeaderboardEntry[] = rankedUnsorted.map((item, idx) => {
+    const entry: GlobalLeaderboardEntry = {
+      rank: idx + 1,
+      username: item.username,
+      realizedPnlSol: item.realizedPnlSol,
+      pnlPercent: item.pnlPercent,
+      sellTradesCount: item.sellTradesCount,
+      winRate: item.winRate,
+      isCurrentUser: item.isCurrentUser,
+    };
+    if (item._userId === currentUserId) {
+      currentUserRank = entry;
+    }
+    return entry;
+  });
+
+  return {
+    leaderboard: finalized.slice(0, safeLimit),
+    totalRankedTraders: finalized.length,
+    currentUserRank,
+    generatedAt: Date.now(),
+  };
+}
 
 function throwIfSchemaMissing(err: any): void {
   if (!err) return;
@@ -1245,6 +1374,50 @@ class SupabaseStore implements AppStore {
     return serializeAnnouncement(assertOk(res));
   }
 
+  async getGlobalLeaderboard(currentUserId: string, limit = 20): Promise<GlobalLeaderboardResult> {
+    const users: Array<{ id: string; username: string }> = [];
+    const pageSize = 1000;
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.client
+        .from('users')
+        .select('id, username')
+        .order('created_at', { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) throwIfSchemaMissing(error);
+      const batch = (data || []) as Array<{ id: string; username: string }>;
+      users.push(...batch);
+      if (batch.length < pageSize) break;
+    }
+
+    const sellTrades: Array<{
+      user_id: string;
+      sol_amount: number | null;
+      pnl_sol: number | null;
+      pnl_percent: number | null;
+    }> = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.client
+        .from('trades')
+        .select('user_id, sol_amount, pnl_sol, pnl_percent')
+        .eq('type', 'sell')
+        .order('timestamp', { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) throwIfSchemaMissing(error);
+      const batch = (data || []) as Array<{
+        user_id: string;
+        sol_amount: number | null;
+        pnl_sol: number | null;
+        pnl_percent: number | null;
+      }>;
+      sellTrades.push(...batch);
+      if (batch.length < pageSize) break;
+    }
+
+    return buildGlobalLeaderboardResult(users, sellTrades, currentUserId, limit);
+  }
+
   async listActiveTrackedTokens(filterUserId?: string): Promise<DbTrackedTokenRow[]> {
     let query = this.client.from('tracked_tokens').select('*').eq('is_paused', false);
     if (filterUserId) {
@@ -1989,6 +2162,13 @@ class SqliteStore implements AppStore {
       for (const a of INITIAL_ANNOUNCEMENTS) {
         ins.run(a.id, a.title, a.titleHa, a.content, a.contentHa, a.date, a.category, a.isPinned ? 1 : 0);
       }
+    } else {
+      db.prepare(`
+        UPDATE announcements
+        SET content = REPLACE(content, 'https://t.me/dexondemo', 'https://t.me/dextrading01'),
+            content_ha = REPLACE(content_ha, 'https://t.me/dexondemo', 'https://t.me/dextrading01')
+        WHERE content LIKE '%https://t.me/dexondemo%' OR content_ha LIKE '%https://t.me/dexondemo%'
+      `).run();
     }
 
     return new SqliteStore(db);
@@ -2773,6 +2953,22 @@ class SqliteStore implements AppStore {
       category: 'announcement',
       isPinned: false,
     };
+  }
+
+  async getGlobalLeaderboard(currentUserId: string, limit = 20): Promise<GlobalLeaderboardResult> {
+    const users = this.db
+      .prepare("SELECT id, username FROM users WHERE id != 'user_demo_guest'")
+      .all() as Array<{ id: string; username: string }>;
+    const sellTrades = this.db
+      .prepare("SELECT user_id, sol_amount, pnl_sol, pnl_percent FROM trades WHERE type = 'sell'")
+      .all() as Array<{
+      user_id: string;
+      sol_amount: number | null;
+      pnl_sol: number | null;
+      pnl_percent: number | null;
+    }>;
+
+    return buildGlobalLeaderboardResult(users, sellTrades, currentUserId, limit);
   }
 
   async listActiveTrackedTokens(filterUserId?: string): Promise<DbTrackedTokenRow[]> {

@@ -1023,6 +1023,18 @@ export async function dispatchApiRequest(req: ApiRequest, res: ApiResponse): Pro
       return;
     }
 
+    if (root === 'leaderboard' && sub.length === 0) {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      const auth = await requireAuth(req, res, store);
+      if (!auth) return;
+      const leaderboardPayload = await store.getGlobalLeaderboard(auth.user.id, 20);
+      sendJson(res, 200, leaderboardPayload);
+      return;
+    }
+
     sendJson(res, 404, { error: 'API endpoint not found' });
   } catch (err) {
     handleApiError(res, err, 'API request failed.');

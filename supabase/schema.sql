@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS public.trades (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trades_user ON public.trades (user_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_trades_type_user ON public.trades (type, user_id);
 
 CREATE TABLE IF NOT EXISTS public.watchlist (
   user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
@@ -273,10 +274,16 @@ VALUES
     'ann-3',
     'Official Telegram Community Launched',
     'An Bude Rukunin Telegram na Musamman',
-    'Join our official verified Telegram community at https://t.me/dexondemo for daily Solana alpha, simulator competitions, and trader meetups!',
-    'Shiga rukuninmu na Telegram mai lakabi https://t.me/dexondemo don samun bayanan sirri na Solana da shiga gasar ciniki!',
+    'Join our official verified Telegram community at https://t.me/dextrading01 for daily Solana alpha, simulator competitions, and trader meetups!',
+    'Shiga rukuninmu na Telegram mai lakabi https://t.me/dextrading01 don samun bayanan sirri na Solana da shiga gasar ciniki!',
     '2026-11-05',
     'announcement',
     FALSE
   )
 ON CONFLICT (id) DO NOTHING;
+
+UPDATE public.announcements
+SET
+  content = REPLACE(content, 'https://t.me/dexondemo', 'https://t.me/dextrading01'),
+  content_ha = REPLACE(content_ha, 'https://t.me/dexondemo', 'https://t.me/dextrading01')
+WHERE content LIKE '%https://t.me/dexondemo%' OR content_ha LIKE '%https://t.me/dexondemo%';

@@ -10,7 +10,7 @@ export const translations = {
     navTrade: 'Trade',
     navPortfolio: 'Portfolio',
     navWatchlist: 'Watchlist',
-    navSignals: 'Signals',
+    navLeaderboard: 'Leaderboard',
     navTracker: 'Tracker',
 
     // Top Bar
@@ -20,7 +20,7 @@ export const translations = {
     login: 'Log In',
     signup: 'Sign Up',
     joinTelegram: 'Join our Telegram Community',
-    telegramHandle: '@dexondemo',
+    telegramHandle: '@dextrading01',
     currencyToggle: 'Currency',
     currencySol: 'SOL',
     currencyUsdt: 'USDT',
@@ -44,7 +44,6 @@ export const translations = {
     officialTelegramCard: 'Official Telegram Community',
     officialTelegramDesc: 'Join thousands of Solana traders in our official DEX ON DEMO group. Discuss gem calls, strategies & simulator updates.',
     joinNow: 'Join Now',
-    hotSignals: 'Trending Solana Signals',
     latestAnnouncements: 'Updates & Announcements',
     noAnnouncements: 'No recent announcements',
 
@@ -131,7 +130,7 @@ export const translations = {
     close: 'Close',
     pnlSolLabel: 'PNL (SOL)',
     pnlUsdLabel: 'PNL (USD)',
-    noTokenPnlYet: 'No simulated token trades yet. Trade tokens from the Trade or Signals tab to see your PNL by token here.',
+    noTokenPnlYet: 'No simulated token trades yet. Trade tokens from the Trade tab to see your PNL by token here.',
 
     // Shareable PNL Card
     pnlCardTitle: 'Shareable PNL Card',
@@ -144,14 +143,27 @@ export const translations = {
     copiedShareLink: 'Share link copied to clipboard!',
     cardDisclaimer: 'DEMO TRADING ONLY · NOT REAL PROFITS',
 
-    // Signals
-    signals24h: '24H Top Gainers',
-    signalsTop20: 'Top 20 Volume',
-    signalsNew: 'Trending Solana',
-    copyCa: 'Copy CA',
-    copiedCa: 'Contract address copied!',
-    tradeToken: 'Trade Now',
-    simulatedDisclaimer: 'Market data sourced from DexScreener Solana pools. Trades are simulated.',
+    // Leaderboard
+    leaderboardTitle: 'Global Leaderboard',
+    leaderboardTopBadge: 'TOP 20',
+    leaderboardSub: 'Global rankings calculated by the server from persisted realized SELL trade PNL.',
+    leaderboardRefresh: 'Refresh',
+    leaderboardRankedCount: 'Eligible Traders',
+    leaderboardUpdated: 'Updated',
+    leaderboardYourRank: 'Your Rank',
+    leaderboardSellTrades: 'sells',
+    leaderboardWinRate: 'win rate',
+    leaderboardRealizedSol: 'Realized PNL (SOL)',
+    leaderboardPnlPercent: 'PNL %',
+    leaderboardUnrankedTitle: 'Not ranked yet on the Global Leaderboard',
+    leaderboardUnrankedSub: 'Complete at least one simulated SELL trade to record realized PNL and enter the global rankings.',
+    leaderboardErrorTitle: 'Could not load global leaderboard',
+    leaderboardRetry: 'Retry',
+    leaderboardEmptyTitle: 'No ranked traders yet',
+    leaderboardEmptySub: 'Once registered traders complete simulated SELL orders, the Top 20 global rankings will appear here.',
+    leaderboardColRank: 'Rank',
+    leaderboardColTrader: 'Trader',
+    leaderboardYou: 'YOU',
 
     // Watchlist
     watchlistTitle: 'Your Watchlist',
@@ -242,7 +254,7 @@ export const translations = {
     navTrade: 'Ciniki',
     navPortfolio: 'Asusun Zuba Jari',
     navWatchlist: 'Jerin Bibiya',
-    navSignals: 'Alamomin Kasuwa',
+    navLeaderboard: 'Jadawalin Gwaraza',
     navTracker: 'Bibiya',
 
     // Top Bar
@@ -252,7 +264,7 @@ export const translations = {
     login: 'Shiga',
     signup: 'Bude Asusu',
     joinTelegram: 'Shiga Rukunin Telegram Namu',
-    telegramHandle: '@dexondemo',
+    telegramHandle: '@dextrading01',
     currencyToggle: 'Kudin Ciniki',
     currencySol: 'SOL',
     currencyUsdt: 'USDT',
@@ -276,7 +288,6 @@ export const translations = {
     officialTelegramCard: 'Rukunin Telegram na DEX ON DEMO',
     officialTelegramDesc: 'Kasance tare da dubban yan kasuwar Solana a rukuninmu na Telegram. Tattauna sabbin tsare-tsare da sabuntawa.',
     joinNow: 'Shiga Yanzu',
-    hotSignals: 'Alamomin Kasuwa Masu Zafi',
     latestAnnouncements: 'Sabbin Sanarwa da Gyare-gyare',
     noAnnouncements: 'Babu sabbin sanarwa a yanzu',
 
@@ -363,7 +374,7 @@ export const translations = {
     close: 'Rufe',
     pnlSolLabel: 'Riba (SOL)',
     pnlUsdLabel: 'Riba (USD)',
-    noTokenPnlYet: 'Babu cinikin kudi tukuna. Fara ciniki daga sashen Ciniki ko Sigina don ganin ribobinka a nan.',
+    noTokenPnlYet: 'Babu cinikin kudi tukuna. Fara ciniki daga sashen Ciniki don ganin ribobinka a nan.',
 
     // Shareable PNL Card
     pnlCardTitle: 'Katin Bayyana Riba',
@@ -376,14 +387,27 @@ export const translations = {
     copiedShareLink: 'An kwafe hanyar rabawa!',
     cardDisclaimer: 'GWAJIN CINIKI KAWAI · BA RIBA TA GASKE BA',
 
-    // Signals
-    signals24h: 'Wadanda suka fi Riba (24H)',
-    signalsTop20: 'Mafi Yawan Ciniki 20',
-    signalsNew: 'Kudin Solana Masu Tashe',
-    copyCa: 'Kwafi CA',
-    copiedCa: 'An kwafe adireshin kwangila!',
-    tradeToken: 'Yi Ciniki Yanzu',
-    simulatedDisclaimer: 'Bayanai daga DexScreener Solana pools. Dukkan ciniki na gwaji ne.',
+    // Leaderboard
+    leaderboardTitle: 'Jadawalin Gwarazan Ciniki',
+    leaderboardTopBadge: 'TOP 20',
+    leaderboardSub: 'Matsayin duniya da aka lissafa daga ribar sayarwa ta gwaji a uwar garke.',
+    leaderboardRefresh: 'Sabunta',
+    leaderboardRankedCount: 'Yan Kasuwa Masu Cancanta',
+    leaderboardUpdated: 'An Sabunta',
+    leaderboardYourRank: 'Matsayinka',
+    leaderboardSellTrades: 'sayarwa',
+    leaderboardWinRate: 'nasara',
+    leaderboardRealizedSol: 'Riba a SOL',
+    leaderboardPnlPercent: 'Kason Riba %',
+    leaderboardUnrankedTitle: 'Ba ka cikin jadawalin tukuna',
+    leaderboardUnrankedSub: 'Kammala cinikin SAYARWA guda daya don shiga jadawalin gwaraza na duniya.',
+    leaderboardErrorTitle: 'An kasa loda jadawalin gwaraza',
+    leaderboardRetry: 'Sake Gwadawa',
+    leaderboardEmptyTitle: 'Babu wanda ke cikin jadawalin tukuna',
+    leaderboardEmptySub: 'Da zarar masu amfani sun kammala cinikin sayarwa, gwaraza 20 za su bayyana a nan.',
+    leaderboardColRank: 'Matsayi',
+    leaderboardColTrader: 'Dan Kasuwa',
+    leaderboardYou: 'KAI',
 
     // Watchlist
     watchlistTitle: 'Jerin Bibiyarka',
