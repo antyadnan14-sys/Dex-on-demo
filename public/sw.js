@@ -1,6 +1,6 @@
 /* DEX ON DEMO Service Worker — PWA & Web Push Market Cap Alerts */
 
-const CACHE_NAME = 'dexondemo-shell-v2';
+const CACHE_NAME = 'dexondemo-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -9,6 +9,7 @@ self.addEventListener('install', (event) => {
         '/manifest.webmanifest',
         '/app-icon.png',
         '/pwa-192x192.png',
+        '/pwa-badge-96x96.png',
         '/pwa-512x512.png'
       ]).catch(() => undefined)
     )
@@ -65,12 +66,25 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
+function resolveOriginAssetUrl(assetPath, fallbackPath) {
+  const chosen = typeof assetPath === 'string' && assetPath.trim() ? assetPath.trim() : fallbackPath;
+  try {
+    const resolved = new URL(chosen, self.location.origin);
+    if (resolved.origin === self.location.origin || resolved.protocol === 'https:') {
+      return resolved.href;
+    }
+  } catch {
+    // Fall back to default app asset on current origin
+  }
+  return new URL(fallbackPath, self.location.origin).href;
+}
+
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'DEX ON DEMO 🚀',
+    title: 'DEX ON DEMO',
     body: 'Token market cap target reached!',
     icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    badge: '/pwa-badge-96x96.png',
     tag: 'dexondemo-mc-alert',
     data: {
       url: '/?tab=tracker',
@@ -98,11 +112,17 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const cleanTitle = (typeof payload.title === 'string' && payload.title.trim())
+    ? payload.title.trim()
+    : 'DEX ON DEMO';
+  const officialIcon = resolveOriginAssetUrl('/pwa-192x192.png', '/pwa-192x192.png');
+  const officialBadge = resolveOriginAssetUrl(payload.badge, '/pwa-badge-96x96.png');
+
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
+    self.registration.showNotification(cleanTitle, {
       body: payload.body,
-      icon: payload.icon || '/pwa-192x192.png',
-      badge: payload.badge || '/pwa-192x192.png',
+      icon: officialIcon,
+      badge: officialBadge,
       tag: payload.tag || 'dexondemo-mc-alert',
       renotify: false,
       vibrate: [120, 60, 120],

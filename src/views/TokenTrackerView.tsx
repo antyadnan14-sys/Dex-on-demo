@@ -684,7 +684,7 @@ export const TokenTrackerView: React.FC = () => {
               </div>
               {trackerMonitorConfig.executionMode === 'vercel-cron' && (
                 <p className="text-[10px] text-slate-500 mt-1.5 leading-snug">
-                  Vercel Cron active · Hobby plan schedules `/api/cron/monitor` 1× daily (`0 0 * * *`); live tab checks every 25s while open, or trigger `/api/cron/monitor` externally each minute on Pro/Cron.
+                  Scheduled Cron active · Automated monitor runs `/api/cron/monitor` in the background; live tab checks every 25s while open.
                 </p>
               )}
             </div>

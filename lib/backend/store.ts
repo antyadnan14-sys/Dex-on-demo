@@ -3533,7 +3533,7 @@ export async function getStore(): Promise<AppStore> {
     if (missing.length > 0) {
       throw new MissingConfigError(
         missing,
-        `Vercel serverless deployment requires ${missing.join(' and ')} environment variables.`
+        `Serverless deployment requires ${missing.join(' and ')} environment variables.`
       );
     }
   }

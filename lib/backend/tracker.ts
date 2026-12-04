@@ -68,8 +68,8 @@ export async function deliverPushNotificationForTrigger(
   const payloadJson = JSON.stringify({
     title,
     body,
-    icon: params.tokenLogo || '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-badge-96x96.png',
     tag: `dexondemo-alert-${params.triggeredAlertId}`,
     data: {
       url: `/?tab=tracker&token=${encodeURIComponent(params.tokenAddress)}&alert=${encodeURIComponent(params.alertId)}`,

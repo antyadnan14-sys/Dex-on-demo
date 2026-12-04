@@ -220,7 +220,7 @@ async function apiRequest<T>(
         status: res.status,
         isMissingBackend: true,
         error: url.startsWith('/api/tracker')
-          ? 'Backend API (/api/*) is unreachable on this deployment URL. Verify Vercel Serverless Functions and /api/health.'
+          ? 'Backend API (/api/*) is unreachable on this URL. Verify Serverless Functions and /api/health.'
           : 'Backend API (/api/*) is not reachable on this host.',
       };
     }

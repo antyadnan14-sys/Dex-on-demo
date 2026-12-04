@@ -621,7 +621,7 @@ async function handleTrackerRoutes(
       title,
       body: notifBody,
       icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
+      badge: '/pwa-badge-96x96.png',
       tag: `dexondemo-test-${Date.now()}`,
       data: {
         url: '/?tab=tracker',

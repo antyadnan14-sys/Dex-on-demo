@@ -576,7 +576,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!backendOk) {
         if (diag?.reachable && diag.missingEnv && diag.missingEnv.length > 0) {
           setPushSetupError(
-            `Backend API is live, but setup is incomplete. Missing Vercel Environment Variables: ${diag.missingEnv.join(', ')}. ${diag.error || ''}`
+            `Backend API is live, but setup is incomplete. Missing Environment Variables: ${diag.missingEnv.join(', ')}. ${diag.error || ''}`
           );
         } else if (diag?.reachable && diag.schemaReady === false) {
           setPushSetupError(
@@ -584,14 +584,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         } else {
           setPushSetupError(
-            'Backend API (/api/*) is unreachable on this deployment URL. Verify Vercel deployment includes /api/* Serverless Functions and check /api/health.'
+            'Backend API (/api/*) is unreachable on this URL. Verify serverless API functions and check /api/health.'
           );
         }
         return;
       }
       if (diag?.reachable && diag.pushReady === false) {
         setPushSetupError(
-          diag.error || 'Add VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in Vercel Environment Variables to enable Web Push alerts.'
+          diag.error || 'Add VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in deployment Environment Variables to enable Web Push alerts.'
         );
       }
       const [res, diagRes] = await Promise.all([
@@ -2025,10 +2025,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!backendOk) {
         const msg =
           diag?.reachable && diag.missingEnv?.length
-            ? `Vercel API reached, but setup is incomplete. Missing env vars: ${diag.missingEnv.join(', ')}. ${diag.error || ''}`
+            ? `Backend API reached, but setup is incomplete. Missing env vars: ${diag.missingEnv.join(', ')}. ${diag.error || ''}`
             : diag?.reachable && diag.error
             ? diag.error
-            : 'Backend API (/api/*) is unreachable on this URL. Check /api/health and Vercel Serverless deployment.';
+            : 'Backend API (/api/*) is unreachable on this URL. Check /api/health and serverless deployment.';
         setPushSetupError(msg);
         addToast('error', diag?.reachable ? 'Backend Config Required' : 'Backend Unreachable', msg);
         return { success: false, error: msg };
@@ -2150,7 +2150,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       addToast(
         'success',
-        'Push Alerts Enabled 🚀',
+        'Push Alerts Enabled',
         'Verified with backend server. Market Cap alerts will deliver even when the app is closed.'
       );
       return { success: true };
@@ -2207,7 +2207,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (res.ok && res.data) {
         applyTrackerState(res.data);
         if (res.data.success) {
-          addToast('success', 'Test Push Sent 🚀', 'Check your device notification shade!');
+          addToast('success', 'Test Push Sent', 'Check your device notification shade!');
           return { success: true };
         }
         const errMsg = res.data.error || 'Push endpoint rejected test delivery. Check Push Delivery Logs below.';

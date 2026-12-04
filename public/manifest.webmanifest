@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "DEX ON DEMO",
-  "short_name": "DEXONDEMO",
+  "short_name": "DEX ON DEMO",
   "description": "Solana DEX trading simulator with live DexScreener Token Tracker and automatic market cap push alerts.",
   "start_url": "/?tab=tracker",
   "scope": "/",
